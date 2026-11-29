@@ -211,6 +211,7 @@ async function renderVisitDetail(main, visitId) {
           <div>الإجمالي: <b>${U.money(visit.total)}</b></div>
           <div>المدفوع: <b>${U.money(visit.paid)}</b></div>
           <div>المتبقي: <b class="${visit.remaining>0?'text-bad':''}">${U.money(visit.remaining)}</b></div>
+          ${visit.writtenOff ? `<div class="muted-sm">تم إعفاء ${U.money(visit.writtenOff)} (${U.fmtDate(visit.writtenOffAt)}) <button class="btn btn-sm" id="btn-undo-writeoff">إلغاء الإعفاء</button></div>` : ''}
         </div>
         ${visit.diagnosis ? `<p><b>التشخيص:</b> ${U.esc(visit.diagnosis)}</p>` : ''}
         ${visit.doctorName ? `<p><b>دكتور الشيفت:</b> ${U.esc(visit.doctorName)}</p>` : ''}
@@ -227,6 +228,13 @@ async function renderVisitDetail(main, visitId) {
   main.querySelector('#btn-add-payment').addEventListener('click', () => Views.openAddPaymentModal(patient.id, visitId, () => route()));
   bindPaymentEdit(main);
   main.querySelector('#btn-edit-visit').addEventListener('click', () => Views.openEditVisitModal(visit.id, () => route()));
+  const undoWO = main.querySelector('#btn-undo-writeoff');
+  if (undoWO) undoWO.addEventListener('click', async () => {
+    if (!(await U.confirm(`إلغاء الإعفاء (${U.money(visit.writtenOff)}) وإرجاع الدين على الزيارة؟`))) return;
+    const w = Number(visit.writtenOff);
+    await DB.put('visits', { ...visit, total: Number(visit.total) + w, remaining: Number(visit.remaining) + w, writtenOff: 0, writtenOffAt: null });
+    U.toast('تم إلغاء الإعفاء'); route();
+  });
   main.querySelector('#btn-delete-visit').addEventListener('click', () => deleteVisitFlow(visit, () => goto('#patients/' + visit.patientId)));
   main.querySelector('#btn-edit-visit-date').addEventListener('click', () => {
     const ov = U.openModal('تعديل تاريخ الزيارة', `<label>التاريخ<input type="date" id="vd-input" class="input" value="${visit.date}"></label>`,
@@ -324,7 +332,7 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
   const tb = overlay.querySelector('#ev-tbody');
   const calc = () => {
     const subtotal = items.reduce((s, it) => s + Number(it.price || 0), 0);
-    const total = U.discountedTotal(subtotal, overlay.querySelector('#ev-dtype').value, Number(overlay.querySelector('#ev-dval').value) || 0);
+    const total = Math.max(0, U.discountedTotal(subtotal, overlay.querySelector('#ev-dtype').value, Number(overlay.querySelector('#ev-dval').value) || 0) - Number(visit.writtenOff || 0));
     const remaining = visit.importedFrom === 'legacy-sheet' ? Number(visit.remaining) + (total - Number(visit.total)) : Math.max(0, total - Number(visit.paid));
     overlay.querySelector('#ev-total').textContent = U.money(total); overlay.querySelector('#ev-rem').textContent = U.money(remaining);
     return { subtotal, total, remaining };

@@ -157,7 +157,7 @@ Views.debts = async function(main) {
   const total = rows.reduce((s, r) => s + r.owed, 0);
   main.innerHTML = `
     <div class="page-header"><h2>المديونيات <span class="count-badge">${rows.length}</span></h2>
-      <div class="page-actions"><button class="btn" id="btn-export-debts">تصدير Excel</button></div></div>
+      <div class="page-actions">${rows.length && canDo('delete') ? '<button class="btn btn-danger" id="btn-writeoff-all">تصفير كل المديونيات</button>' : ''}<button class="btn" id="btn-export-debts">تصدير Excel</button></div></div>
     <div class="summary-cards">
       <div class="stat-card"><div class="stat-label">إجمالي المستحق على المرضى</div><div class="stat-value stat-bad">${U.money(total)}</div></div>
       <div class="stat-card"><div class="stat-label">عدد المرضى المدينين</div><div class="stat-value">${rows.length}</div></div>
@@ -168,10 +168,44 @@ Views.debts = async function(main) {
         <td>${U.esc(r.p.fileNumber)}</td><td><a href="#patients/${r.p.id}">${U.esc(r.p.fullName)}</a></td><td>${U.esc(r.p.phone || '')}</td>
         <td class="text-bad">${U.money(r.owed)}</td><td>${r.lastPay ? U.fmtDate(r.lastPay) : ''}</td><td>${r.lastVisit ? U.fmtDate(r.lastVisit) : ''}</td>
         <td style="white-space:nowrap"><button class="btn btn-sm btn-primary" data-pay-debt="${r.p.id}">تسجيل دفعة</button>
+          ${canDo('delete') ? `<button class="btn btn-sm btn-danger" data-wo="${r.p.id}">إعفاء</button>` : ''}
           ${r.p.phone ? `<button class="btn btn-sm" data-wa="${U.esc(U.waLink(r.p.phone, `السلام عليكم ${r.p.fullName}، تذكير بمبلغ مستحق لحضرتك في ${clinic} قدره ${U.money(r.owed)}. نرجو التواصل لتسوية المبلغ. شكرًا لحضرتك.`))}">واتساب</button>` : ''}</td>
       </tr>`).join('') || '<tr><td colspan="7" class="empty-cell">لا توجد مديونيات 🎉</td></tr>'}</tbody></table></div></div>`;
   main.querySelectorAll('[data-pay-debt]').forEach(b => b.addEventListener('click', () => Views.openAddPaymentModal(Number(b.dataset.payDebt), null, () => route())));
   main.querySelectorAll('[data-wa]').forEach(b => b.addEventListener('click', () => window.open(b.dataset.wa, '_blank')));
+  main.querySelectorAll('[data-wo]').forEach(b => b.addEventListener('click', async () => {
+    const r = rows.find(x => x.p.id === Number(b.dataset.wo));
+    if (!(await U.confirm(`إعفاء ${r.p.fullName} من ${U.money(r.owed)}؟ الدين هيتلغي من غير ما يتسجل إيراد، والإيراد المسجّل ما بيتغيّرش. تقدر تتراجع من صفحة كل زيارة.`))) return;
+    await applyWriteOff(planWriteOff(r.p.id, visits)); U.toast('تم الإعفاء'); route();
+  }));
+  const woAll = main.querySelector('#btn-writeoff-all');
+  if (woAll) woAll.addEventListener('click', async () => {
+    if (!(await U.confirm(`هيتم إعفاء ${rows.length} مريض من إجمالي ${U.money(total)} وتصفير مديونياتهم. الدين هيتلغي من غير ما يتسجل إيراد، والإيراد المسجّل ما بيتغيّرش، وتقدر تتراجع من صفحة كل زيارة. متأكد؟`))) return;
+    for (const r of rows) await applyWriteOff(planWriteOff(r.p.id, visits));
+    U.toast('تم تصفير المديونيات'); route();
+  });
   main.querySelector('#btn-export-debts').addEventListener('click', () => U.exportToExcel([{ name: 'المديونيات', rows: rows.map(r => ({
     'رقم الملف': r.p.fileNumber, 'المريض': r.p.fullName, 'الموبايل': r.p.phone || '', 'المتبقي': r.owed, 'آخر دفعة': r.lastPay ? U.fmtDate(r.lastPay) : '', 'آخر زيارة': r.lastVisit ? U.fmtDate(r.lastVisit) : '' })) }], 'المديونيات.xlsx'));
 };
+
+
+/* إعفاء من المديونية: بيلغي الدين من غير إيراد (الإيراد بيتحسب من الدفعات بس).
+   بينقّص إجمالي الزيارة والمتبقي بنفس المبلغ (من الأقدم)، وبيسجّل المبلغ في writtenOff عشان يتراجع عنه. */
+function planWriteOff(patientId, visits) {
+  const vs = visits.filter(v => v.patientId === patientId && !v.isDeleted);
+  let left = vs.reduce((s, v) => s + Number(v.remaining || 0), 0);
+  const plan = [];
+  if (left <= 0.5) return plan;
+  vs.filter(v => Number(v.remaining) > 0).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id).forEach(v => {
+    if (left <= 0.0001) return;
+    const take = Math.round(Math.min(Number(v.remaining), left) * 100) / 100;
+    plan.push({ v, take }); left -= take;
+  });
+  return plan;
+}
+async function applyWriteOff(plan) {
+  const today = U.todayISO();
+  for (const { v, take } of plan) {
+    await DB.put('visits', { ...v, total: Math.max(0, Number(v.total) - take), remaining: Math.round((Number(v.remaining) - take) * 100) / 100, writtenOff: Math.round((Number(v.writtenOff || 0) + take) * 100) / 100, writtenOffAt: today });
+  }
+}
