@@ -24,9 +24,13 @@ const SYNC_ORDER = [
   'appointmentStatuses','patientSources','drugs','prescriptionTemplates','doctors',
   'patients','appointments','visits','visitServices','payments','expenses',
   'prescriptions','prescriptionItems','treatmentPlans',
+  'inventoryItems','supplierInvoices','inventoryMovements',
 ];
-const LIST_STORES = ['serviceCategories','services','expenseCategories','visitTypes','paymentMethods','appointmentStatuses','patientSources','drugs','prescriptionTemplates','doctors'];
+/* جداول اختيارية في Supabase: لو لسه ناقصة، باقي المزامنة تكمّل عادي */
+const OPTIONAL_STORES = ['users', 'inventoryItems', 'supplierInvoices', 'inventoryMovements'];
+const LIST_STORES = ['serviceCategories','services','expenseCategories','visitTypes','paymentMethods','appointmentStatuses','patientSources','drugs','prescriptionTemplates','doctors','inventoryItems'];
 const FK_MAP = {
+  inventoryMovements: { itemId: 'inventoryItems', invoiceId: 'supplierInvoices' },
   appointments: { patientId: 'patients' },
   visits: { patientId: 'patients', appointmentId: 'appointments' },
   visitServices: { visitId: 'visits', serviceId: 'services' },
@@ -46,7 +50,8 @@ declare
     'patients','appointments','visits','visitServices','services','serviceCategories',
     'payments','expenses','expenseCategories','visitTypes','paymentMethods',
     'appointmentStatuses','patientSources','drugs','prescriptions','prescriptionItems',
-    'prescriptionTemplates','treatmentPlans','doctors','users'
+    'prescriptionTemplates','treatmentPlans','doctors','users',
+    'inventoryItems','supplierInvoices','inventoryMovements'
   ];
 begin
   foreach t in array tables loop
@@ -114,7 +119,7 @@ function hashUuid(str) {
   const hex = parts.join('');
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-4${hex.slice(13,16)}-a${hex.slice(17,20)}-${hex.slice(20,32)}`;
 }
-function listItemName(store, r) { return store === 'drugs' ? r.tradeName : r.name; }
+function listItemName(store, r) { return store === 'drugs' ? r.tradeName : (store === 'inventoryItems' ? (r.nameKey || r.name) : r.name); }
 
 function initSupabaseClient(url, anonKey) {
   if (!url || !anonKey || typeof supabase === 'undefined') { supaClient = null; return null; }
@@ -174,7 +179,7 @@ async function pushChanges() {
       const rows = [];
       for (const r of chunk) rows.push({ sync_id: r.syncId, data: await toRemote(store, r), updated_at: r.updatedAt, deleted: false });
       const { error } = await supaClient.from(store).upsert(rows, { onConflict: 'sync_id' });
-      if (error) { if (store === 'users' && isMissingTable(error.message)) continue; errors.push(`${store}: ${error.message}`); continue; }
+      if (error) { if (OPTIONAL_STORES.includes(store) && isMissingTable(error.message)) continue; errors.push(`${store}: ${error.message}`); continue; }
       for (const r of chunk) {
         const fresh = await DB.get(store, r.id);
         if (fresh && fresh.updatedAt === r.updatedAt) await DB.put(store, { ...fresh, _dirty: false }, SKIP);
@@ -186,7 +191,7 @@ async function pushChanges() {
   for (const t of tombstones) {
     const { error } = await supaClient.from(t.store).update({ deleted: true, data: { _v: 2 }, updated_at: new Date().toISOString() }).eq('sync_id', t.syncId);
     if (!error) await DB.delete('tombstones', t.id, { skipTombstone: true, skipNotify: true });
-    else if (t.store === 'users' && isMissingTable(error.message)) continue;
+    else if (OPTIONAL_STORES.includes(t.store) && isMissingTable(error.message)) continue;
     else errors.push(`${t.store} (حذف): ${error.message}`);
   }
   if (errors.length) throw new Error('فشل الإرسال: ' + errors[0] + (errors.length > 1 ? ` (و${errors.length - 1} خطأ تاني)` : ''));
@@ -251,7 +256,7 @@ async function pullChanges() {
     while (true) {
       const { data: rows, error } = await supaClient.from(store).select('*').gt('updated_at', sinceQuery)
         .order('updated_at', { ascending: true }).range(offset, offset + 999);
-      if (error) { if (!(store === 'users' && isMissingTable(error.message))) errors.push(`${store}: ${error.message}`); break; }
+      if (error) { if (!(OPTIONAL_STORES.includes(store) && isMissingTable(error.message))) errors.push(`${store}: ${error.message}`); break; }
       if (!rows || !rows.length) break;
       for (const row of rows) {
         try { changed += await applyRemoteRow(store, row); }
@@ -368,13 +373,13 @@ async function diagnoseSync(urlRaw, keyRaw) {
       else otherErr = otherErr || error.message;
     }
   }
-  const missingCore = missing.filter(s => s !== 'users');
+  const missingCore = missing.filter(s => !OPTIONAL_STORES.includes(s));
   if (missingCore.length) return { ok: false, needsSql: true, message: `الجداول مش موجودة في Supabase (${missingCore.length} من ${SYNC_ORDER.length}). انسخ كود الإعداد (SQL) من تحت وشغّله مرة واحدة في Supabase ← SQL Editor ← Run.` };
   if (otherErr) {
     if (/invalid api key|jwt|apikey/i.test(otherErr)) return { ok: false, message: 'المفتاح (anon key) مش مقبول من Supabase — انسخه تاني من Settings ← API.' };
     if (/failed to fetch|networkerror|load failed/i.test(otherErr)) return { ok: false, message: 'مقدرتش أوصل لـ Supabase — راجع الرابط والإنترنت.' };
     return { ok: false, message: 'خطأ من Supabase: ' + otherErr };
   }
-  if (missing.length) return { ok: true, message: 'الاتصال سليم ✅\nملحوظة: جدول الموظفين لسه ناقص في Supabase. شغّل كود SQL (اللي تحت) تاني مرة لو عايز الموظفين والصلاحيات يتزامنوا بين الأجهزة.' };
+  if (missing.length) return { ok: true, message: 'الاتصال سليم ✅\nملحوظة: فيه جداول لسه ناقصة في Supabase (الموظفين أو المخزون والفواتير). شغّل كود SQL (اللي تحت) تاني مرة لو عايزهم يتزامنوا بين الأجهزة.' };
   return { ok: true, message: 'الاتصال سليم وكل الجداول موجودة ✅' };
 }

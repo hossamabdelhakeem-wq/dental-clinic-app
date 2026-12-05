@@ -14,6 +14,7 @@ const PERMISSIONS = [
   { key: 'payments', label: 'المدفوعات' },
   { key: 'debts', label: 'المديونيات' },
   { key: 'doctors', label: 'حسابات الأطباء' },
+  { key: 'inventory', label: 'المخزون وفواتير الموردين' },
   { key: 'expenses', label: 'المصروفات' },
   { key: 'reports', label: 'التقارير' },
   { key: 'settings', label: 'الإعدادات' },
@@ -24,7 +25,7 @@ const PERMISSIONS = [
 const PERM_LABEL = Object.fromEntries(PERMISSIONS.map(p => [p.key, p.label]));
 const PERM_PRESETS = {
   'استقبال': ['patients', 'appointments', 'visits', 'payments'],
-  'محاسب': ['payments', 'debts', 'doctors', 'expenses', 'reports', 'export'],
+  'محاسب': ['payments', 'debts', 'doctors', 'inventory', 'expenses', 'reports', 'export'],
   'طبيب': ['dashboard', 'patients', 'appointments', 'visits', 'prescriptions', 'treatmentplans'],
 };
 const IDLE_LOCK_MS = 10 * 60 * 1000;

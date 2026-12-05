@@ -477,3 +477,11 @@ input[type=checkbox], input[type=radio] { accent-color: var(--navy); width: 16px
 .sort-ind { font-size: 10px; margin-right: 4px; color: var(--accent); }
 
 .select-filter { margin-bottom: 6px; }
+
+/* المخزون والفواتير */
+.drop-zone { border: 2px dashed #c9d3e3; background: #fafbfe; text-align: center; padding: 22px; margin-bottom: 14px; transition: border-color .16s ease, background .16s ease; }
+.drop-zone.over { border-color: var(--accent); background: #f1f6ff; }
+.row-warn td { background: #fff8e6; }
+.progress { height: 8px; background: #e8edf5; border-radius: 99px; overflow: hidden; margin: 12px 0; }
+.progress-bar { height: 100%; background: linear-gradient(90deg, var(--accent), var(--gold)); animation: slide 1.2s ease-in-out infinite; }
+@keyframes slide { 0% { transform: translateX(100%); } 100% { transform: translateX(-100%); } }

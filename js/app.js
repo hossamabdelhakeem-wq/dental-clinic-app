@@ -14,6 +14,7 @@ const ROUTES = [
   { key: 'expenses', label: 'المصروفات', icon: '🧾' },
   { key: 'doctors', label: 'حسابات الأطباء', icon: '🩺' },
   { key: 'reports', label: 'التقارير', icon: '📊' },
+  { key: 'inventory', label: 'المخزون والفواتير', icon: '📦' },
   { key: 'settings', label: 'الإعدادات', icon: '⚙️' },
   { key: 'backup', label: 'النسخ الاحتياطي', icon: '💾' },
 ];
@@ -57,7 +58,7 @@ function setupSidebarToggle() {
 
 function renderSidebar() {
   const nav = document.getElementById('sidebar-nav');
-  const GROUPS = { patients: 'العيادة', payments: 'المالية', settings: 'النظام' };
+  const GROUPS = { patients: 'العيادة', payments: 'المالية', inventory: 'المخزون', settings: 'النظام' };
   nav.innerHTML = ROUTES.filter(r => canDo(r.key)).map(r => `${GROUPS[r.key] ? `<div class="nav-group">${GROUPS[r.key]}</div>` : ''}
     <a href="#${r.key}" class="nav-item" data-key="${r.key}">
       <span class="nav-icon">${r.icon}</span><span class="nav-label">${r.label}</span>
@@ -93,6 +94,7 @@ async function route() {
       case 'payments': await Views.payments(main, param); break;
       case 'debts': await Views.debts(main); break;
       case 'doctors': await Views.doctors(main); break;
+      case 'inventory': await Views.inventory(main, param); break;
       case 'expenses': await Views.expenses(main, param); break;
       case 'reports': await Views.reports(main, param); break;
       case 'settings': await Views.settings(main, param); break;

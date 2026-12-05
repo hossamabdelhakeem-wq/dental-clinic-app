@@ -8,7 +8,8 @@ declare
     'patients','appointments','visits','visitServices','services','serviceCategories',
     'payments','expenses','expenseCategories','visitTypes','paymentMethods',
     'appointmentStatuses','patientSources','drugs','prescriptions','prescriptionItems',
-    'prescriptionTemplates','treatmentPlans','doctors','users'
+    'prescriptionTemplates','treatmentPlans','doctors','users',
+    'inventoryItems','supplierInvoices','inventoryMovements'
   ];
 begin
   foreach t in array tables loop

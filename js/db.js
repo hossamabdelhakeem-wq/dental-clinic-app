@@ -6,7 +6,7 @@
    ========================================================= */
 
 const DB_NAME = 'dental_clinic_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 let dbInstance = null;
 
 /* الجداول اللي بتتزامن مع السحابة (كل حاجة ماعدا الإعدادات المحلية البحتة) */
@@ -15,6 +15,7 @@ const SYNCED_STORES = [
   'payments','expenses','expenseCategories','visitTypes','paymentMethods',
   'appointmentStatuses','patientSources','drugs','prescriptions','prescriptionItems',
   'prescriptionTemplates','treatmentPlans','doctors','users',
+  'inventoryItems','supplierInvoices','inventoryMovements',
 ];
 
 const STORES = [
@@ -38,6 +39,10 @@ const STORES = [
   { name: 'treatmentPlans', keyPath: 'id', autoIncrement: true, indexes: [['patientId','patientId'],['syncId','syncId']] },
   { name: 'doctors', keyPath: 'id', autoIncrement: true, indexes: [['syncId','syncId']] },
   { name: 'users', keyPath: 'id', autoIncrement: true, indexes: [['syncId','syncId']] },
+  { name: 'inventoryItems', keyPath: 'id', autoIncrement: true, indexes: [['nameKey','nameKey'],['syncId','syncId']] },
+  { name: 'supplierInvoices', keyPath: 'id', autoIncrement: true, indexes: [['date','date'],['syncId','syncId']] },
+  { name: 'inventoryMovements', keyPath: 'id', autoIncrement: true, indexes: [['itemId','itemId'],['invoiceId','invoiceId'],['syncId','syncId']] },
+  { name: 'invoiceFiles', keyPath: 'id', autoIncrement: true, indexes: [['invoiceSyncId','invoiceSyncId']] },
   { name: 'settings', keyPath: 'key', autoIncrement: false, indexes: [] },
   { name: 'tombstones', keyPath: 'id', autoIncrement: true, indexes: [['store','store']] },
 ];
