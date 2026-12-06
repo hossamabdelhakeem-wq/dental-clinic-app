@@ -46,6 +46,14 @@ function clusterRows(tokens) {
 function rowText(row, rtl, skip) {
   const toks = row.tokens.filter(t => !(skip && skip.has(t)));
   const ord = [...toks].sort((a, b) => rtl ? b.x0 - a.x0 : a.x0 - b.x0);
+  if (rtl) { // مجموعات الكلمات اللاتينية/الأرقام المتتالية تتعكس تاني عشان تتقري من الشمال لليمين
+    for (let i = 0; i < ord.length;) {
+      const lat = (t) => !hasAr(t.text) && /[A-Za-z0-9]/.test(t.text);
+      if (!lat(ord[i])) { i++; continue; }
+      let j = i; while (j < ord.length && lat(ord[j])) j++;
+      const run = ord.slice(i, j).reverse(); ord.splice(i, j - i, ...run); i = j;
+    }
+  }
   return ord.map(t => t.text).join(' ').replace(/\s+/g, ' ').trim();
 }
 
@@ -106,7 +114,10 @@ function parseInvoice(tokens) {
   const push = (name, q, p, t, conf, row) => items.push({ name: name.trim(), qty: q, unitPrice: p, total: t, conf, _y: row.y });
   const settle = (name, q, p, t, row) => {
     let conf = 'ok';
-    if (q != null && p != null && t != null) { if (Math.abs(q * p - t) > Math.max(0.02 * t, 0.5)) conf = 'check'; }
+    if (q != null && p != null && t != null) {
+      const tol = Math.max(0.02 * t, 0.5);
+      if (Math.abs(q * p - t) > tol) { conf = 'check'; for (const d of [10, 100]) if (Math.abs(q * (p / d) - t) <= tol) { p = r2n(p / d); break; } }
+    }
     else if (q != null && p != null) { t = r2n(q * p); }
     else if (q != null && t != null) { p = r2n(t / q); }
     else if (p != null && t != null) { q = r2n(t / p); if (Math.abs(q - Math.round(q)) > 0.01) conf = 'check'; }
@@ -147,21 +158,23 @@ function parseInvoice(tokens) {
       const nums = row.tokens.map(t => ({ t, v: numToken(t.text) })).filter(x => x.v !== null).sort((a, b) => a.t.x0 - b.t.x0);
       if (!nums.length) return;
       if (isFooter(txt)) { totals.push({ txt, vals: nums.map(n => n.v) }); return; }
-      const used = new Set(nums.map(n => n.t));
-      const name = rowText(row, rtl, used);
-      if (!hasLetters(name)) return;
       const vals = nums.map(n => n.v);
-      let q = null, p = null, t = null, conf = 'check';
+      let q = null, p = null, t = null, conf = 'check'; let usedIdx = [];
       const tryTriple = (a, b, c) => Math.abs(a * b - c) <= Math.max(0.02 * c, 0.5);
       const n = vals.length;
-      if (n >= 3) {
-        const [x, y, z] = vals.slice(-3);
-        const orders = rtl ? [[z, y, x], [x, y, z]] : [[x, y, z], [z, y, x]];
-        for (const [a, b, c] of orders) if (tryTriple(a, b, c)) { q = a; p = b; t = c; conf = 'ok'; break; }
-        if (conf === 'check') { const o = orders[0]; q = o[0]; p = o[1]; t = o[2]; }
-      } else if (n === 2) {
-        const [a, b] = rtl ? [vals[1], vals[0]] : vals; q = a; t = b; p = a ? r2n(b / a) : null;
-      } else { return; }
+      // الأعمدة: LTR => (العدد، السعر، الإجمالي) من الشمال لليمين. RTL => العكس
+      let best = null;
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) for (let k = j + 1; k < n; k++) {
+        const [a, b2, c] = rtl ? [vals[k], vals[j], vals[i]] : [vals[i], vals[j], vals[k]];
+        if (tryTriple(a, b2, c)) { const edge = rtl ? -i : k; if (!best || edge > best.edge) best = { q: a, p: b2, t: c, idx: [i, j, k], edge }; }
+      }
+      if (best) { q = best.q; p = best.p; t = best.t; conf = 'ok'; usedIdx = best.idx; }
+      else if (n >= 3) { const idx = rtl ? [0, 1, 2] : [n - 3, n - 2, n - 1]; const [x, y, z] = idx.map(i => vals[i]); [q, p, t] = rtl ? [z, y, x] : [x, y, z]; usedIdx = idx; }
+      else if (n === 2) { const [a, b2] = rtl ? [vals[1], vals[0]] : vals; q = a; t = b2; p = a ? r2n(b2 / a) : null; usedIdx = [0, 1]; }
+      else { return; }
+      const used = new Set(usedIdx.map(i => nums[i].t));
+      const name = rowText(row, rtl, used);
+      if (!hasLetters(name)) return;
       items.push({ name: name.trim(), qty: q, unitPrice: p, total: t, conf, _y: row.y });
     });
   }
@@ -179,16 +192,52 @@ function loadScriptOnce(src) {
   return (loadedScripts[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('تعذّر تحميل ' + src)); document.head.appendChild(s); }));
 }
 let OCR_WORKER = null;
+/* ملفات اللغة جوه البرنامج (base64) بتتفك وتتحط في كاش Tesseract (IndexedDB) — من غير أي تحميل من النت أو fetch لملفات محلية */
+const kvStore = (op, key, val) => new Promise((res, rej) => {
+  const rq = indexedDB.open('keyval-store'); rq.onupgradeneeded = () => rq.result.createObjectStore('keyval');
+  rq.onerror = () => rej(rq.error);
+  rq.onsuccess = () => { const db = rq.result; const st = db.transaction('keyval', op === 'get' ? 'readonly' : 'readwrite').objectStore('keyval'); const r = op === 'get' ? st.get(key) : st.put(val, key); r.onsuccess = () => { db.close(); res(r.result); }; r.onerror = () => rej(r.error); };
+});
+async function gunzipB64(b64) {
+  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+}
 async function getOcrWorker(onProgress) {
   if (OCR_WORKER) return OCR_WORKER;
-  await loadScriptOnce('libs/tess/tesseract.min.js'); await loadScriptOnce('libs/tess/ara.data.js'); await loadScriptOnce('libs/tess/eng.data.js');
-  const bytes = (b64) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  await loadScriptOnce('libs/tess/tesseract.min.js');
+  for (const lang of ['ara', 'eng']) {
+    if ((await kvStore('get', `./${lang}.traineddata`)) === undefined) {
+      if (onProgress) onProgress('تجهيز لغة القراءة (مرة واحدة)…');
+      await loadScriptOnce(`libs/tess/${lang}.data.js`);
+      await kvStore('put', `./${lang}.traineddata`, await gunzipB64(window.TESS_DATA[lang]));
+      delete window.TESS_DATA[lang];
+    }
+  }
   const base = new URL('libs/tess/', document.baseURI).href;
-  OCR_WORKER = await Tesseract.createWorker([{ code: 'ara', data: bytes(TESS_DATA.ara) }, { code: 'eng', data: bytes(TESS_DATA.eng) }], 1, {
+  OCR_WORKER = await Tesseract.createWorker(['ara', 'eng'], 1, {
     workerPath: base + 'worker.min.js', corePath: base, langPath: base, workerBlobURL: false,
     logger: (m) => { if (onProgress && m.status) onProgress(m.status === 'recognizing text' ? `قراءة الصورة… ${Math.round((m.progress || 0) * 100)}%` : 'تجهيز القراءة…'); },
   });
   return OCR_WORKER;
+}
+/* تصحيح ميلان الصورة (±3°) بأكبر تباين في مجموع الصفوف الغامقة */
+function deskewCanvas(src) {
+  const sw = 700, sc = sw / src.width, sh = Math.round(src.height * sc);
+  const small = document.createElement('canvas'); small.width = sw; small.height = sh;
+  const sctx = small.getContext('2d'); sctx.fillStyle = '#fff'; sctx.fillRect(0, 0, sw, sh); sctx.drawImage(src, 0, 0, sw, sh);
+  const score = (deg) => {
+    const c = document.createElement('canvas'); c.width = sw; c.height = sh; const x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, sw, sh); x.translate(sw / 2, sh / 2); x.rotate(deg * Math.PI / 180); x.drawImage(small, -sw / 2, -sh / 2);
+    const d = x.getImageData(0, 0, sw, sh).data; const rows = new Float64Array(sh);
+    for (let y = 0; y < sh; y++) { let n = 0; for (let i = 0; i < sw; i++) if (d[(y * sw + i) * 4] < 140) n++; rows[y] = n; }
+    let mean = 0; rows.forEach(v => mean += v); mean /= sh; let v2 = 0; rows.forEach(v => v2 += (v - mean) ** 2); return v2;
+  };
+  let best = 0, bs = score(0);
+  for (let a = -3; a <= 3; a += 0.5) { if (a === 0) continue; const sc2 = score(a); if (sc2 > bs * 1.25) { bs = sc2; best = a; } }
+  if (!best) return src;
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height; const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.translate(c.width / 2, c.height / 2); x.rotate(best * Math.PI / 180); x.drawImage(src, -c.width / 2, -c.height / 2);
+  return c;
 }
 async function blobToCanvas(blob) {
   const bmp = await createImageBitmap(blob);
@@ -196,28 +245,91 @@ async function blobToCanvas(blob) {
   if (m > 2600) s = 2600 / m; else if (m < 1800) s = Math.min(2, 1800 / m);
   const c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
   const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(bmp, 0, 0, c.width, c.height);
-  return c;
+  return deskewCanvas(c);
 }
-async function ocrCanvas(canvas, onProgress, yOffset) {
-  const w = await getOcrWorker(onProgress);
+const cleanTok = (t) => String(t).replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').trim();
+/* بنشيل خطوط الجدول (خطوط طويلة) لأنها بتبوّظ قراءة الأرقام والكلمات */
+function stripTableLines(src) {
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  const ctx = c.getContext('2d'); ctx.drawImage(src, 0, 0);
+  const im = ctx.getImageData(0, 0, c.width, c.height); const d = im.data, W = c.width, H = c.height;
+  const dark = new Uint8Array(W * H); for (let i = 0; i < W * H; i++) dark[i] = d[i * 4] < 150 ? 1 : 0;
+  const kill = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) { let run = 0, st = 0; for (let x = 0; x <= W; x++) { if (x < W && dark[y * W + x]) { if (!run) st = x; run++; } else { if (run > W * 0.18) for (let k = st; k < st + run; k++) kill[y * W + k] = 1; run = 0; } } }
+  for (let x = 0; x < W; x++) { let run = 0, st = 0; for (let y = 0; y <= H; y++) { if (y < H && dark[y * W + x]) { if (!run) st = y; run++; } else { if (run > H * 0.12) for (let k = st; k < st + run; k++) kill[k * W + x] = 1; run = 0; } } }
+  for (let i = 0; i < W * H; i++) if (kill[i]) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255; }
+  ctx.putImageData(im, 0, 0); return c;
+}
+async function ocrOnce(canvas, psm) {
+  const w = await getOcrWorker();
+  await w.setParameters({ tessedit_pageseg_mode: psm });
   const { data } = await w.recognize(canvas, {}, { blocks: true, text: true });
   const words = [];
   (data.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => (p.lines || []).forEach(l => (l.words || []).forEach(wd => {
-    if (wd.text && wd.text.trim() && wd.confidence > 25) words.push({ text: wd.text.trim(), x0: wd.bbox.x0, x1: wd.bbox.x1, y: (wd.bbox.y0 + wd.bbox.y1) / 2 + (yOffset || 0), h: wd.bbox.y1 - wd.bbox.y0 });
+    const text = cleanTok(wd.text);
+    if (text && wd.confidence > 25) words.push({ text, x0: wd.bbox.x0, x1: wd.bbox.x1, y: (wd.bbox.y0 + wd.bbox.y1) / 2, h: wd.bbox.y1 - wd.bbox.y0 });
   }))));
   return words;
 }
+/* بنجرّب كذا إعداد قراءة ونختار الأفضل (اللي أصنافه أكتر وأرقامه بتتطابق: العدد×السعر=الإجمالي) */
+async function ocrCanvas(canvas, onProgress, yOffset) {
+  const clean = stripTableLines(canvas);
+  const attempts = [[clean, '6'], [clean, '11'], [canvas, '11'], [canvas, '3']];
+  let best = null;
+  for (let i = 0; i < attempts.length; i++) {
+    if (onProgress) onProgress(`قراءة الصورة… (محاولة ${i + 1})`);
+    const toks = await ocrOnce(attempts[i][0], attempts[i][1]);
+    const parsed = parseInvoice(toks);
+    const score = parsed.items.filter(it => it.conf === 'ok').length * 10 + parsed.items.length + (parsed.hasHeader ? 3 : 0);
+    if (!best || score > best.score) best = { toks, score };
+    if (parsed.items.filter(it => it.conf === 'ok').length >= 3 && parsed.hasHeader) break;
+  }
+  return best.toks.map(t => ({ ...t, y: t.y + (yOffset || 0) }));
+}
+/* بنبني الكلمات من عناصر الـ PDF: العناصر الملزوقة (من غير مسافة) = كلمة واحدة، والمسافة بتفصل الكلمات.
+   الكلمة العربية بتتقلب من الترتيب البصري للمنطقي، واللاتيني والأرقام زي ما هي. */
 async function pdfTokens(buf) {
   const pdf = await pdfjsLib.getDocument({ data: buf.slice(0) }).promise;
   const tokens = []; let chars = 0; const pages = Math.min(pdf.numPages, 8);
   for (let p = 1; p <= pages; p++) {
     const page = await pdf.getPage(p); const vp = page.getViewport({ scale: 1 }); const tc = await page.getTextContent();
+    const lines = []; // [{base, items}]
     tc.items.forEach(it => {
-      const str = it.str; if (!str || !str.trim()) return;
-      chars += str.trim().length;
-      const x = it.transform[4], h = it.height || Math.abs(it.transform[3]) || 10, y = vp.height - it.transform[5] - h / 2 + (p - 1) * 100000;
-      const parts = str.split(/\s+/).filter(Boolean); let off = 0;
-      parts.forEach(w => { const i = str.indexOf(w, off); off = i + w.length; const x0 = x + it.width * (i / str.length), x1 = x + it.width * ((i + w.length) / str.length); tokens.push({ text: w, x0, x1, y, h }); });
+      const str = it.str.normalize('NFKC'); if (!str) return;
+      if (str.trim()) chars += str.trim().length;
+      const base = it.transform[5]; let ln = lines.find(l => Math.abs(l.base - base) < 2.5);
+      if (!ln) { ln = { base, items: [] }; lines.push(ln); }
+      ln.items.push({ str, x: it.transform[4], w: it.width, h: it.height || Math.abs(it.transform[3]) || 0 });
+    });
+    lines.forEach(ln => {
+      const hs = ln.items.map(i => i.h).filter(Boolean); const h = hs.length ? Math.max(...hs) : 10;
+      const atoms = [];
+      ln.items.sort((a, b) => a.x - b.x).forEach(it => {
+        let off = 0;
+        const L = it.str.length;
+        const rtlItem = it.dir === 'rtl' || hasAr(it.str); // النص العربي بيجي بالترتيب المنطقي: أول حرف = أقصى اليمين
+        it.str.split(/(\s+)/).forEach(pt => {
+          if (pt === '') return;
+          atoms.push({ text: pt, x0: rtlItem ? it.x + it.w * (1 - (off + pt.length) / L) : it.x + it.w * (off / L), x1: rtlItem ? it.x + it.w * (1 - off / L) : it.x + it.w * ((off + pt.length) / L), space: /^\s+$/.test(pt) });
+          off += pt.length;
+        });
+      });
+      atoms.sort((a, b) => a.x0 - b.x0 || a.x1 - b.x1); // العناصر العربية بتتولّد بالترتيب المنطقي، فبنرتّبها بصريًا
+      const y = vp.height - ln.base - h / 2 + (p - 1) * 100000;
+      let cur = [];
+      const flush = () => {
+        if (!cur.length) return;
+        const arabic = cur.some(a => hasAr(a.text));
+        const text = (arabic ? cur.slice().reverse() : cur).map(a => a.text).join('');
+        tokens.push({ text, x0: cur[0].x0, x1: cur[cur.length - 1].x1, y, h });
+        cur = [];
+      };
+      atoms.forEach(a => {
+        if (a.space) { flush(); return; }
+        if (cur.length && a.x0 - cur[cur.length - 1].x1 > 1.5) flush();
+        cur.push(a);
+      });
+      flush();
     });
   }
   return { tokens, chars, pdf, pages };
@@ -435,7 +547,7 @@ async function openInvoiceReview(ex, fileInfo) {
   const suppliers = [...new Set(invoices.map(i => i.supplier).filter(Boolean))];
   const rows = ex.items.map(r => ({ name: r.name || '', qty: r.qty, unitPrice: r.unitPrice, conf: r.conf || 'ok' }));
   const ov = U.openModal('مراجعة الفاتورة', `
-    ${ex.source === 'manual' ? '' : `<div class="card" style="margin-bottom:10px"><b>اتقرت ${ex.source === 'pdf-text' ? 'من نص الـ PDF' : 'بالـ OCR'}</b> — راجع كل الأصناف والأرقام قبل الحفظ.${ex.hasHeader === false ? ' <span class="text-bad">مفيش ترويسة جدول واضحة، فالقراءة تقريبية.</span>' : ''}</div>`}
+    ${ex.source === 'manual' ? '' : `<div class="card" style="margin-bottom:10px"><b>اتقرت ${ex.source === 'pdf-text' ? 'من نص الـ PDF' : 'بالـ OCR'}</b> — راجع كل الأصناف والأرقام قبل الحفظ.${ex.hasHeader === false ? ' <span class="text-bad">مفيش ترويسة جدول واضحة، فالقراءة تقريبية.</span>' : ''}${ex.items.filter(r => r.conf === 'ok').length === 0 ? ' <span class="text-bad">القراءة مش واضحة — جرّب صورة أوضح (مستقيمة وبإضاءة كويسة)، أو عدّل/أضف الأصناف يدويًا.</span>' : ''}</div>`}
     <form id="rv-form" class="form-grid">
       <label>المورد<input name="supplier" class="input" list="rv-suppliers" value="${U.esc(ex.supplier || '')}"></label>
       <label>رقم الفاتورة<input name="invoiceNo" class="input" value="${U.esc(ex.invoiceNo || '')}"></label>
