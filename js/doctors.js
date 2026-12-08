@@ -33,24 +33,27 @@ async function computeDoctorMonth(month) {
   const ensure = (name) => byDoc[name] || (byDoc[name] = { name, percent: (doctors.find(d => trimName(d.name) === name) || {}).percent, cases: [], shifts: [], payouts: [], income: 0, due: 0, paid: 0, remaining: 0, provisional: false });
   doctors.forEach(d => ensure(trimName(d.name)));
   const visitById = new Map(visits.filter(v => !v.isDeleted).map(v => [Number(v.id), v]));
-  const noDoctor = { count: 0, income: 0 };
+  const noDoctor = { count: 0, income: 0, items: [] };
   // دخل الطبيب هنا حسب تاريخ التحصيل، ومن سجل المدفوعات لا من إجمالي paid في الزيارة.
   // الدفعة لازم تكون مربوطة بزيارة كي نعرف الدكتور والنسبة المحفوظة لها.
   payments.filter(p => String(p.date || '').slice(0, 7) === month).forEach(p => {
     const v = p.visitId == null ? null : visitById.get(Number(p.visitId));
     const income = Number(p.amount || 0);
-    const name = trimName(v && v.doctorName);
-    if (!v || !name) { noDoctor.count++; noDoctor.income += income; return; }
+    const visitDoc = trimName(v && v.doctorName);
+    // الدكتور من الزيارة أولاً، وإلا من الدكتور المحدد يدوياً على الدفعة نفسها (payment.doctorName)
+    const name = visitDoc || trimName(p.doctorName);
+    if (!name) { noDoctor.count++; noDoctor.income += income; noDoctor.items.push({ id: p.id, date: p.date, patient: patName[p.patientId] || patName[v && v.patientId] || '', amount: income }); return; }
     const doc = ensure(name);
-    const provisional = typeof v.doctorPercent !== 'number';
-    const pct = provisional ? Number(doc.percent || 0) : v.doctorPercent;
+    const savedPct = visitDoc ? (v && v.doctorPercent) : p.doctorPercent;
+    const provisional = typeof savedPct !== 'number';
+    const pct = provisional ? Number(doc.percent || 0) : savedPct;
     if (provisional) doc.provisional = true;
     // كل سطر يمثل تحصيلاً، وقد تظهر الزيارة أكثر من مرة عند وجود أقساط بتواريخ مختلفة.
-    doc.cases.push({ id: v.id, date: p.date, patient: patName[v.patientId] || '', service: (svc[v.id] || []).join('، ') || v.visitType || '', value: Number(v.total || 0), income, pct, share: income * pct / 100, provisional });
+    doc.cases.push({ id: v ? v.id : 'p' + p.id, date: p.date, patient: patName[(v || p).patientId] || '', service: v ? ((svc[v.id] || []).join('، ') || v.visitType || '') : 'دفعة غير مربوطة بزيارة', value: v ? Number(v.total || 0) : income, income, pct, share: income * pct / 100, provisional });
   });
   expenses.filter(e => e.doctorName && e.doctorMonth === month && e.isPaid !== false).forEach(e => ensure(trimName(e.doctorName)).payouts.push(e));
   Object.values(byDoc).forEach(d => {
-    d.cases.sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+    d.cases.sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
     const sh = {};
     d.cases.forEach(c => { const s = sh[c.date] || (sh[c.date] = { date: c.date, count: 0, visitIds: new Set(), income: 0, share: 0, pcts: new Set() }); if (!s.visitIds.has(c.id)) { s.count++; s.visitIds.add(c.id); } s.income += c.income; s.share += c.share; s.pcts.add(c.pct); });
     d.shifts = Object.values(sh).sort((a, b) => a.date.localeCompare(b.date)).map(s => ({ ...s, income: r2(s.income), share: r2(s.share), pct: s.pcts.size === 1 ? [...s.pcts][0] : null }));
@@ -84,7 +87,7 @@ Views.doctors = async function(main) {
         <div class="stat-card kpi kpi-good"><div class="stat-ico">✅</div><div class="stat-label">المدفوع للأطباء</div><div class="stat-value stat-good">${U.money(tot.paid)}</div></div>
         <div class="stat-card kpi kpi-bad"><div class="stat-ico">⏳</div><div class="stat-label">المتبقي</div><div class="stat-value stat-bad">${U.money(r2(tot.due - tot.paid))}</div></div>
       </div>
-      ${noDoctor.count ? `<div class="error-box" style="margin-bottom:14px">فيه ${noDoctor.count} دفعة في الشهر ده غير مربوطة بزيارة أو زيارتها من غير دكتور (إجمالي ${U.money(noDoctor.income)})، لذلك لم تُنسب لأي دكتور. اربط الدفعة بالزيارة الصحيحة أو حدّث بياناتها.</div>` : ''}
+      ${noDoctor.count ? `<div class="error-box" id="doc-unattr" style="margin-bottom:14px;cursor:pointer">فيه ${noDoctor.count} دفعة في الشهر ده غير مربوطة بزيارة أو زيارتها من غير دكتور (إجمالي ${U.money(noDoctor.income)})، لذلك لم تُنسب لأي دكتور. اضغط هنا لعرض الدفعات وتحديد الدكتور لكل واحدة.</div>` : ''}
       <div class="card">
         <p class="muted-sm" style="margin-top:0">المستحق = المحصّل من حالات الدكتور × نسبته المحفوظة وقت تسجيل الحالة، من غير خصم تكلفة المعمل. الشيفت = يوم عمل الدكتور.</p>
         <div class="table-wrap"><table class="table"><thead><tr><th>الدكتور</th><th>النسبة الحالية</th><th>الحالات</th><th>الدخل (المحصّل)</th><th>مستحق الشهر</th><th>المدفوع</th><th>المتبقي</th><th></th></tr></thead>
@@ -95,6 +98,7 @@ Views.doctors = async function(main) {
         ${docs.some(d => d.provisional) ? '<p class="muted-sm">* فيه حالات قديمة بدون نسبة محفوظة اتحسبت بالنسبة الحالية للدكتور.</p>' : ''}
       </div>`;
     wireMonth();
+    const un = main.querySelector('#doc-unattr'); if (un) un.addEventListener('click', () => openUnattributedModal(noDoctor.items, docs, () => Views.doctors(main)));
     main.querySelectorAll('[data-doc-stmt]').forEach(b => b.addEventListener('click', () => { DOCSTATE.doctor = b.dataset.docStmt; Views.doctors(main); }));
     main.querySelectorAll('[data-doc-pay]').forEach(b => b.addEventListener('click', () => openDoctorPayoutModal(docs.find(d => d.name === b.dataset.docPay), month, () => Views.doctors(main))));
     return;
@@ -161,5 +165,26 @@ async function openDoctorPayoutModal(doc, month, onSaved) {
     await DB.add('expenses', { date: d.date, categoryId: cat.id, description: `مستحقات د. ${doc.name} — ${d.month}`, amount, method: d.method, notes: d.notes || '',
       isPaid: true, paidDate: d.date, doctorName: doc.name, doctorMonth: d.month });
     U.toast('تم تسجيل الدفعة'); overlay.remove(); if (onSaved) onSaved();
+  });
+}
+
+/* قائمة الدفعات غير المنسوبة: تحديد الدكتور على الدفعة نفسها (من غير تعديل الزيارة أو مبلغ الدفعة) */
+function openUnattributedModal(items, docs, onSaved) {
+  if (!items || !items.length) return;
+  const opts = '<option value="">— اختر —</option>' + docs.map(d => `<option value="${U.esc(d.name)}">${U.esc(d.name)}</option>`).join('');
+  const overlay = U.openModal('دفعات غير منسوبة لدكتور', `
+    <p class="muted-sm">اختر الدكتور لكل دفعة ثم احفظ. الدفعات اللي تسيبها فاضية تفضل غير منسوبة. التعديل بيتسجل على الدفعة بس، من غير ما يغيّر الزيارة أو المبلغ.</p>
+    <div class="table-wrap"><table class="table table-compact"><thead><tr><th>التاريخ</th><th>المريض</th><th>المبلغ</th><th>الدكتور</th></tr></thead>
+    <tbody>${items.map(i => `<tr><td>${U.fmtDate(i.date)}</td><td>${U.esc(i.patient)}</td><td>${U.money(i.amount)}</td><td><select class="input" data-pay-id="${i.id}">${opts}</select></td></tr>`).join('')}</tbody></table></div>`,
+    '<button class="btn btn-secondary" data-close>إلغاء</button><button class="btn btn-primary" id="unattr-save">حفظ</button>');
+  overlay.querySelector('#unattr-save').addEventListener('click', async () => {
+    let n = 0;
+    for (const sel of overlay.querySelectorAll('[data-pay-id]')) {
+      if (!sel.value) continue;
+      const pay = (await DB.all('payments')).find(x => String(x.id) === sel.dataset.payId); if (!pay) continue;
+      await DB.put('payments', { ...pay, doctorName: sel.value, doctorPercent: await doctorPercentFor(sel.value) });
+      n++;
+    }
+    U.toast(n ? `تم تحديد الدكتور لـ ${n} دفعة` : 'لم يتم اختيار أي دكتور'); overlay.remove(); if (n && onSaved) onSaved();
   });
 }
