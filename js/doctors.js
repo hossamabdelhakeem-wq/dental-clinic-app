@@ -26,28 +26,33 @@ async function onDoctorPercentSet(doctor, oldValue) {
 }
 
 async function computeDoctorMonth(month) {
-  const [doctors, visits, vsv, patients, expenses] = await Promise.all([DB.all('doctors'), DB.all('visits'), DB.all('visitServices'), DB.all('patients'), DB.all('expenses')]);
+  const [doctors, visits, payments, vsv, patients, expenses] = await Promise.all([DB.all('doctors'), DB.all('visits'), DB.all('payments'), DB.all('visitServices'), DB.all('patients'), DB.all('expenses')]);
   const patName = Object.fromEntries(patients.map(p => [p.id, p.fullName]));
   const svc = {}; vsv.forEach(l => { (svc[l.visitId] = svc[l.visitId] || []).push(l.serviceName); });
   const byDoc = {};
   const ensure = (name) => byDoc[name] || (byDoc[name] = { name, percent: (doctors.find(d => trimName(d.name) === name) || {}).percent, cases: [], shifts: [], payouts: [], income: 0, due: 0, paid: 0, remaining: 0, provisional: false });
   doctors.forEach(d => ensure(trimName(d.name)));
-  const seen = new Set(); const noDoctor = { count: 0, income: 0 };
-  visits.filter(v => !v.isDeleted && String(v.date || '').slice(0, 7) === month).forEach(v => {
-    if (seen.has(v.id)) return; seen.add(v.id); // كل حالة بتتحسب مرة واحدة بس
-    const name = trimName(v.doctorName), income = Number(v.paid || 0);
-    if (!name) { noDoctor.count++; noDoctor.income += income; return; }
+  const visitById = new Map(visits.filter(v => !v.isDeleted).map(v => [Number(v.id), v]));
+  const noDoctor = { count: 0, income: 0 };
+  // دخل الطبيب هنا حسب تاريخ التحصيل، ومن سجل المدفوعات لا من إجمالي paid في الزيارة.
+  // الدفعة لازم تكون مربوطة بزيارة كي نعرف الدكتور والنسبة المحفوظة لها.
+  payments.filter(p => String(p.date || '').slice(0, 7) === month).forEach(p => {
+    const v = p.visitId == null ? null : visitById.get(Number(p.visitId));
+    const income = Number(p.amount || 0);
+    const name = trimName(v && v.doctorName);
+    if (!v || !name) { noDoctor.count++; noDoctor.income += income; return; }
     const doc = ensure(name);
     const provisional = typeof v.doctorPercent !== 'number';
     const pct = provisional ? Number(doc.percent || 0) : v.doctorPercent;
     if (provisional) doc.provisional = true;
-    doc.cases.push({ id: v.id, date: v.date, patient: patName[v.patientId] || '', service: (svc[v.id] || []).join('، ') || v.visitType || '', value: Number(v.total || 0), income, pct, share: income * pct / 100, provisional });
+    // كل سطر يمثل تحصيلاً، وقد تظهر الزيارة أكثر من مرة عند وجود أقساط بتواريخ مختلفة.
+    doc.cases.push({ id: v.id, date: p.date, patient: patName[v.patientId] || '', service: (svc[v.id] || []).join('، ') || v.visitType || '', value: Number(v.total || 0), income, pct, share: income * pct / 100, provisional });
   });
   expenses.filter(e => e.doctorName && e.doctorMonth === month && e.isPaid !== false).forEach(e => ensure(trimName(e.doctorName)).payouts.push(e));
   Object.values(byDoc).forEach(d => {
     d.cases.sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
     const sh = {};
-    d.cases.forEach(c => { const s = sh[c.date] || (sh[c.date] = { date: c.date, count: 0, income: 0, share: 0, pcts: new Set() }); s.count++; s.income += c.income; s.share += c.share; s.pcts.add(c.pct); });
+    d.cases.forEach(c => { const s = sh[c.date] || (sh[c.date] = { date: c.date, count: 0, visitIds: new Set(), income: 0, share: 0, pcts: new Set() }); if (!s.visitIds.has(c.id)) { s.count++; s.visitIds.add(c.id); } s.income += c.income; s.share += c.share; s.pcts.add(c.pct); });
     d.shifts = Object.values(sh).sort((a, b) => a.date.localeCompare(b.date)).map(s => ({ ...s, income: r2(s.income), share: r2(s.share), pct: s.pcts.size === 1 ? [...s.pcts][0] : null }));
     d.income = r2(d.cases.reduce((s, c) => s + c.income, 0));
     d.due = r2(d.shifts.reduce((s, x) => s + x.share, 0));
@@ -79,7 +84,7 @@ Views.doctors = async function(main) {
         <div class="stat-card kpi kpi-good"><div class="stat-ico">✅</div><div class="stat-label">المدفوع للأطباء</div><div class="stat-value stat-good">${U.money(tot.paid)}</div></div>
         <div class="stat-card kpi kpi-bad"><div class="stat-ico">⏳</div><div class="stat-label">المتبقي</div><div class="stat-value stat-bad">${U.money(r2(tot.due - tot.paid))}</div></div>
       </div>
-      ${noDoctor.count ? `<div class="error-box" style="margin-bottom:14px">فيه ${noDoctor.count} حالة في الشهر ده من غير دكتور (محصّل ${U.money(noDoctor.income)}) ومش محسوبة لأي دكتور. حدد الدكتور من "تعديل الزيارة".</div>` : ''}
+      ${noDoctor.count ? `<div class="error-box" style="margin-bottom:14px">فيه ${noDoctor.count} دفعة في الشهر ده غير مربوطة بزيارة أو زيارتها من غير دكتور (إجمالي ${U.money(noDoctor.income)})، لذلك لم تُنسب لأي دكتور. اربط الدفعة بالزيارة الصحيحة أو حدّث بياناتها.</div>` : ''}
       <div class="card">
         <p class="muted-sm" style="margin-top:0">المستحق = المحصّل من حالات الدكتور × نسبته المحفوظة وقت تسجيل الحالة، من غير خصم تكلفة المعمل. الشيفت = يوم عمل الدكتور.</p>
         <div class="table-wrap"><table class="table"><thead><tr><th>الدكتور</th><th>النسبة الحالية</th><th>الحالات</th><th>الدخل (المحصّل)</th><th>مستحق الشهر</th><th>المدفوع</th><th>المتبقي</th><th></th></tr></thead>
