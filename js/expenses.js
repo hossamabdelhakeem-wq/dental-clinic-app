@@ -123,6 +123,7 @@ function openMarkExpensePaidModal(expenseId, onSaved) {
     overlay.querySelector('#confirm-pay-btn').addEventListener('click', async () => {
       const data = Object.fromEntries(new FormData(overlay.querySelector('#pay-expense-form')).entries());
       await DB.put('expenses', { ...expense, isPaid: true, paidDate: data.paidDate, method: data.method });
+      if (expense.invoiceId && typeof syncInvoicePaymentState === 'function') await syncInvoicePaymentState(expense.invoiceId);
       U.toast('تم تسجيل السداد — بقى مصروف دائم في السجل');
       overlay.remove();
       if (onSaved) onSaved();
@@ -171,6 +172,7 @@ function openEditExpenseModal(expenseId, onSaved) {
         isPaid: !isDebt,
         paidDate: isDebt ? null : (expense.paidDate || data.date),
       });
+      if (expense.invoiceId && typeof syncInvoicePaymentState === 'function') await syncInvoicePaymentState(expense.invoiceId);
       U.toast('تم حفظ التعديلات');
       overlay.remove();
       if (onSaved) onSaved();
@@ -178,6 +180,7 @@ function openEditExpenseModal(expenseId, onSaved) {
     overlay.querySelector('#delete-expense-btn').addEventListener('click', async () => {
       if (await U.confirm('هل تريد حذف هذا المصروف نهائيًا؟')) {
         await DB.delete('expenses', expenseId);
+        if (expense.invoiceId && typeof syncInvoicePaymentState === 'function') await syncInvoicePaymentState(expense.invoiceId);
         U.toast('تم حذف المصروف');
         overlay.remove();
         if (onSaved) onSaved();
