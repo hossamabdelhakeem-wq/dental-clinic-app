@@ -168,6 +168,9 @@ async function renderPatientProfile(main, patientId) {
   const totalPaid = payments.reduce((s,p)=>s+Number(p.amount||0),0);
   const totalDiscount = visits.reduce((s,v)=>s+Math.max(0,Number(v.subtotal||0)-Number(v.total||0)),0);
   const remaining = Math.max(0, totalServices - totalPaid);
+  /* دكتور الحالة: من الزيارات نفسها (مرتبة بالأحدث)، أول اسم هو اللي شغال على الحالة دلوقتي */
+  const doctorOrder = [];
+  for (const v of visits) { const n = (v.doctorName || '').trim(); if (n && !doctorOrder.includes(n)) doctorOrder.push(n); }
 
   main.innerHTML = `
     <div class="page-header">
@@ -175,6 +178,7 @@ async function renderPatientProfile(main, patientId) {
         <a href="#patients" class="back-link">← رجوع لقائمة المرضى</a>
         <h2>${U.esc(patient.fullName)} <span class="tag">${U.esc(patient.fileNumber)}</span></h2>
         <div class="muted">${U.esc(patient.phone)} ${patient.altPhone ? ' / ' + U.esc(patient.altPhone) : ''}</div>
+        <div class="muted" id="patient-doctor">الدكتور: ${doctorOrder.length ? `<b>${doctorOrder.map(n => U.esc(n)).join('، ')}</b>` : `<span class="text-bad">بدون دكتور محدد</span>`}</div>
       </div>
       <div class="page-actions">
         <button class="btn" id="btn-wa-patient">واتساب</button>
@@ -209,7 +213,8 @@ async function renderPatientProfile(main, patientId) {
             <thead><tr><th>التاريخ</th><th>نوع الزيارة</th><th>الخدمات</th><th>الإجمالي</th><th>المدفوع</th><th>المتبقي</th></tr></thead>
             <tbody>
               ${visits.map(v => `<tr class="row-click" data-href="#visits/${v.id}">
-                <td>${U.fmtDate(v.date)}</td><td>${U.esc(v.visitType||'')}</td>
+                <td>${U.fmtDate(v.date)}</td>
+                <td>${U.esc(v.visitType||'')}<div class="muted-sm ${(v.doctorName||'').trim() ? '' : 'text-bad'}">${U.esc((v.doctorName||'').trim() || 'بدون دكتور')}</div></td>
                 <td>${U.esc(v._servicesLabel||'')}</td>
                 <td>${U.money(v.total)}</td><td>${U.money(v.paid)}</td>
                 <td class="${v.remaining>0?'text-bad':''}">${U.money(v.remaining)}</td>
