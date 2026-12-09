@@ -433,9 +433,9 @@ async function saveInvoiceFromReview(data, fileInfo) {
   const discount = Math.max(0, r2n(Number(data.discount) || 0));
   const tax = Math.max(0, r2n(Number(data.tax) || 0));
   const net = Math.max(0, r2n(itemsTotal - discount + tax));
-  let paid = (data.paid === '' || data.paid == null || !(Number(data.paid) >= 0)) ? net : r2n(Number(data.paid));
-  paid = Math.min(Math.max(paid, 0), net);
-  const remaining = r2n(net - paid);
+  /* كل الفاتورة بتدخل دين على العيادة؛ مفيش مصروف مدفوع عند الاستيراد. السداد بيتم لاحقًا من شاشة المصروفات بزرار "تم الدفع" */
+  const paid = 0;
+  const remaining = net;
   const id = await DB.add('supplierInvoices', { supplier: data.supplier.trim(), invoiceNo: data.invoiceNo.trim(), date: data.date,
     total: net, computedTotal: itemsTotal, discount, tax, paid, remaining,
     items: lines.map(r => ({ name: r.name.trim(), qty: Number(r.qty), unitPrice: Number(r.unitPrice || 0), total: r2n(Number(r.qty) * Number(r.unitPrice || 0)) })),
@@ -446,12 +446,11 @@ async function saveInvoiceFromReview(data, fileInfo) {
     const itemId = await findOrCreateItem(r.name);
     await DB.add('inventoryMovements', { itemId, type: 'in', date: data.date, delta: Number(r.qty), unitPrice: Number(r.unitPrice || 0), invoiceId: id, note: '' });
   }
-  /* المصروف والدين: المدفوع يتسجل مصروف مدفوع، والمتبقي دين على العيادة لحد ما يتسدد من شاشة المصروفات */
+  /* الدين: صافي الفاتورة كله يتسجل دين (مصروف غير مدفوع) مرتبط بالفاتورة. لما يتسدد من شاشة المصروفات يتحول لمصروف مدفوع */
   const desc = 'فاتورة مورد' + (inv.supplier ? ': ' + inv.supplier : '') + (inv.invoiceNo ? ' #' + inv.invoiceNo : '');
   const catId = Number(data.categoryId) || null;
   const expenseIds = [];
-  if (paid > 0) expenseIds.push(await DB.add('expenses', { date: data.date, categoryId: catId, description: desc, amount: paid, method: data.method || '', notes: '', isPaid: true, paidDate: data.date, invoiceId: id }));
-  if (remaining > 0) expenseIds.push(await DB.add('expenses', { date: data.date, categoryId: catId, description: desc + ' (المتبقي)', amount: remaining, method: '', notes: '', isPaid: false, paidDate: null, invoiceId: id }));
+  if (net > 0) expenseIds.push(await DB.add('expenses', { date: data.date, categoryId: catId, description: desc, amount: net, method: '', notes: '', isPaid: false, paidDate: null, invoiceId: id }));
   if (expenseIds.length) await DB.put('supplierInvoices', { ...(await DB.get('supplierInvoices', id)), expenseIds });
   return { id, paid, remaining, net };
 }
@@ -581,6 +580,14 @@ async function deleteInvoice(id) {
   await DB.delete('supplierInvoices', id); U.toast('تم حذف الفاتورة'); route();
 }
 
+/* تحديث المدفوع/المتبقي على الفاتورة من حالة القيود المرتبطة بيها (بيشتغل بعد السداد أو التعديل أو الحذف من شاشة المصروفات) */
+async function syncInvoicePaymentState(invoiceId) {
+  const inv = await DB.get('supplierInvoices', invoiceId); if (!inv) return;
+  const linked = (await DB.all('expenses')).filter(e => e.invoiceId === invoiceId);
+  const paidSum = r2n(linked.filter(isExpensePaid).reduce((s, e) => s + Number(e.amount || 0), 0));
+  await DB.put('supplierInvoices', { ...inv, paid: paidSum, remaining: r2n(Math.max(0, Number(inv.total || 0) - paidSum)) });
+}
+
 /* ---------- رفع الفاتورة + المراجعة ---------- */
 function pickInvoiceFile() {
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.pdf,image/*';
@@ -602,11 +609,10 @@ async function handleInvoiceFile(file) {
 }
 
 async function openInvoiceReview(ex, fileInfo) {
-  const [items, invoices, cats, methods] = await Promise.all([DB.all('inventoryItems'), DB.all('supplierInvoices'), DB.all('expenseCategories'), DB.all('paymentMethods')]);
+  const [items, invoices, cats] = await Promise.all([DB.all('inventoryItems'), DB.all('supplierInvoices'), DB.all('expenseCategories')]);
   const known = new Set(items.map(i => i.nameKey));
   const suppliers = [...new Set(invoices.map(i => i.supplier).filter(Boolean))];
   const defCat = cats.find(c => /مواد|مستلزم/.test(c.name)) || cats[0] || null;
-  const defMethod = (methods.find(m => m.name === 'كاش') || methods[0] || {}).name || '';
   const rows = ex.items.map(r => ({ name: r.name || '', qty: r.qty, unitPrice: r.unitPrice, conf: r.conf || 'ok' }));
   const ov = U.openModal('مراجعة الفاتورة', `
     ${ex.source === 'manual' ? '' : `<div class="card" style="margin-bottom:10px"><b>اتقرت ${ex.source === 'pdf-text' ? 'من نص الـ PDF' : 'بالـ OCR'}</b> — راجع كل الأصناف والأرقام قبل الحفظ.${ex.hasHeader === false ? ' <span class="text-bad">مفيش ترويسة جدول واضحة، فالقراءة تقريبية.</span>' : ''}${ex.items.filter(r => r.conf === 'ok').length === 0 ? ' <span class="text-bad">القراءة مش واضحة — جرّب صورة أوضح (مستقيمة وبإضاءة كويسة)، أو عدّل/أضف الأصناف يدويًا.</span>' : ''}</div>`}
@@ -617,8 +623,6 @@ async function openInvoiceReview(ex, fileInfo) {
       <label>الخصم<input type="number" name="discount" id="rv-discount" class="input" min="0" step="any" value="${ex.discount != null ? ex.discount : 0}"></label>
       <label>الضريبة<input type="number" name="tax" id="rv-tax" class="input" min="0" step="any" value="${ex.tax != null ? ex.tax : 0}"></label>
       <label>نوع المصروف<select name="categoryId" class="input">${cats.map(c => `<option value="${c.id}" ${defCat && c.id === defCat.id ? 'selected' : ''}>${U.esc(c.name)}</option>`).join('')}</select></label>
-      <label>المدفوع<input type="number" name="paid" id="rv-paid" class="input" min="0" step="any" value="${ex.paid != null ? ex.paid : ''}" placeholder="الصافي كامل لو اتساب فاضي"></label>
-      <label>طريقة الدفع<select name="method" class="input">${methods.map(m => `<option ${m.name === defMethod ? 'selected' : ''}>${U.esc(m.name)}</option>`).join('')}</select></label>
     </form>
     <datalist id="rv-suppliers">${suppliers.map(s => `<option value="${U.esc(s)}">`).join('')}</datalist>
     <datalist id="rv-items">${items.map(i => `<option value="${U.esc(i.name)}">`).join('')}</datalist>
@@ -628,20 +632,14 @@ async function openInvoiceReview(ex, fileInfo) {
     ${ex.rawText ? `<details style="margin-top:10px"><summary class="muted-sm" style="cursor:pointer">النص اللي اتقرا من الملف</summary><pre style="white-space:pre-wrap;direction:rtl;font-size:12px;max-height:180px;overflow:auto">${U.esc(ex.rawText)}</pre></details>` : ''}`,
     '<button class="btn btn-secondary" data-close>إلغاء</button><button class="btn btn-primary" id="rv-save">حفظ وإضافة للمخزون</button>', { wide: true });
   const tb = ov.querySelector('#rv-tbody'), sum = ov.querySelector('#rv-sum');
-  const discEl = ov.querySelector('#rv-discount'), taxEl = ov.querySelector('#rv-tax'), paidEl = ov.querySelector('#rv-paid');
-  /* لو ماكتبش مدفوع بإيده، المدفوع = الصافي كامل (والباقي صفر). أول ما يعدّله بنحترم قيمته */
-  let paidTouched = ex.paid != null;
-  paidEl.addEventListener('input', () => { paidTouched = true; calc(); });
+  const discEl = ov.querySelector('#rv-discount'), taxEl = ov.querySelector('#rv-tax');
   const calc = () => {
     const tot = rows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.unitPrice) || 0), 0);
     const net = Math.max(0, r2n(tot - (Number(discEl.value) || 0) + (Number(taxEl.value) || 0)));
-    if (!paidTouched) paidEl.value = net || '';
-    const paid = Math.min(Math.max(Number(paidEl.value) || 0, 0), net);
-    const rem = r2n(net - paid);
     const diff = ex.total != null ? r2n(tot - ex.total) : 0;
     sum.innerHTML = `<div>إجمالي الأصناف: <b>${U.money(r2n(tot))}</b></div>
-      <div>الصافي بعد الخصم والضريبة: <b>${U.money(net)}</b> — هيتسجل مصروف مدفوع: <b>${U.money(paid)}</b></div>
-      <div>المتبقي ${rem > 0 ? '(هيتسجل دين على العيادة)' : ''}: <b class="${rem > 0 ? 'text-bad' : ''}">${U.money(rem)}</b></div>
+      <div>الصافي بعد الخصم والضريبة: <b>${U.money(net)}</b> — هيتسجل دين على العيادة في المصروفات</div>
+      <div class="muted-sm">مفيش مصروف مدفوع هيتسجل دلوقتي. لما تسدد المورد، افتح المصروفات ودوس "تم الدفع" على الدين فيتحول لمصروف.</div>
       ${ex.total != null && Math.abs(diff) > 0.5 ? `<div class="text-bad">إجمالي الفاتورة المقروء ${U.money(ex.total)} — فرق ${U.money(diff)} عن إجمالي الأصناف، راجع الأسطر</div>` : ''}`;
     rows.forEach((r, i) => { const c = tb.querySelector(`[data-tot="${i}"]`); if (c) c.textContent = U.money(r2n((Number(r.qty) || 0) * (Number(r.unitPrice) || 0))); });
   };
@@ -678,10 +676,9 @@ async function openInvoiceReview(ex, fileInfo) {
       && Math.abs(Number(i.computedTotal != null ? i.computedTotal : i.total) - tot) < 0.5);
     if (dup && !(await U.confirm('فاتورة مطابقة (نفس المورد والتاريخ والإجمالي وعدد الأصناف) متسجلة قبل كده — غالبًا نفس الفاتورة بتترفع مرتين. تحفظها برضه؟'))) return;
     const btn = ov.querySelector('#rv-save'); btn.disabled = true;
-    const res = await saveInvoiceFromReview({ supplier: f.supplier, invoiceNo: f.invoiceNo, date: f.date, items: good, discount: f.discount, tax: f.tax, paid: f.paid === '' ? null : f.paid, categoryId: f.categoryId, method: f.method, source: ex.source }, fileInfo);
+    const res = await saveInvoiceFromReview({ supplier: f.supplier, invoiceNo: f.invoiceNo, date: f.date, items: good, discount: f.discount, tax: f.tax, categoryId: f.categoryId, source: ex.source }, fileInfo);
     const parts = [`تمت إضافة ${good.length} صنف للمخزون`];
-    if (res.paid > 0) parts.push(`وتسجيل مصروف ${U.money(res.paid)}`);
-    if (res.remaining > 0) parts.push(`ودين ${U.money(res.remaining)}`);
+    if (res.remaining > 0) parts.push(`وتسجيل دين ${U.money(res.remaining)} في المصروفات`);
     U.toast(parts.join(' '));
     ov.remove(); INV.tab = 'items'; if (location.hash !== '#inventory') location.hash = '#inventory'; else route();
   });
