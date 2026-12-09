@@ -167,7 +167,7 @@ async function renderPatientProfile(main, patientId) {
   const totalServices = visits.reduce((s,v)=>s+Number(v.total||0),0);
   const totalPaid = payments.reduce((s,p)=>s+Number(p.amount||0),0);
   const totalDiscount = visits.reduce((s,v)=>s+Math.max(0,Number(v.subtotal||0)-Number(v.total||0)),0);
-  const remaining = totalServices - totalPaid;
+  const remaining = Math.max(0, totalServices - totalPaid);
 
   main.innerHTML = `
     <div class="page-header">
@@ -194,6 +194,7 @@ async function renderPatientProfile(main, patientId) {
 
     <div class="quick-actions-row">
       <button class="btn btn-primary" id="qa-new-visit">+ زيارة جديدة</button>
+      <button class="btn btn-primary" id="qa-followup">+ متابعة</button>
       <button class="btn" id="qa-new-appt">+ حجز موعد</button>
       <button class="btn" id="qa-add-payment">+ تسجيل دفعة</button>
       <button class="btn" id="qa-new-rx">+ إنشاء روشتة</button>
@@ -252,6 +253,7 @@ async function renderPatientProfile(main, patientId) {
   main.querySelector('#btn-print-summary').addEventListener('click', () => printPatientSummary(patient, visits, payments, {totalServices, totalPaid, remaining, totalDiscount}));
   main.querySelector('#btn-export-patient').addEventListener('click', () => exportPatientExcel(patient, visits, payments));
   main.querySelector('#qa-new-visit').addEventListener('click', () => Views.openNewVisitModal(patient.id));
+  main.querySelector('#qa-followup').addEventListener('click', () => Views.openNewVisitModal(patient.id, { visitType: 'متابعة', prefillServiceName: 'متابعة', focusPrice: true }));
   main.querySelector('#qa-new-appt').addEventListener('click', () => Views.openNewAppointmentModal(patient.id));
   main.querySelector('#qa-add-payment').addEventListener('click', () => Views.openAddPaymentModal(patient.id, null, () => route()));
   bindPaymentEdit(main);
