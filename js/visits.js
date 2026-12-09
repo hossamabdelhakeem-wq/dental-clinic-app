@@ -44,7 +44,7 @@ const TOOTH_NUMBERS = [
 ];
 
 Views.openNewVisitModal = function(patientId, opts={}) {
-  Promise.all([DB.all('patients'), DB.all('visitTypes'), DB.all('services'), DB.all('serviceCategories'), DB.all('doctors')]).then(([patients, visitTypes, services, cats, doctors]) => {
+  Promise.all([DB.all('patients'), DB.all('visitTypes'), DB.all('services'), DB.all('serviceCategories'), DB.all('doctors'), DB.all('paymentMethods'), DB.all('visits'), DB.all('visitServices')]).then(([patients, visitTypes, services, cats, doctors, paymentMethods, allVisits, allVisitServices]) => {
     let lineItems = [];
     if (opts.prefillService) {
       lineItems.push({ serviceId: null, serviceName: opts.prefillService.treatment, tooth: opts.prefillService.tooth || '', price: opts.prefillService.price || 0, qty: 1 });
@@ -58,7 +58,9 @@ Views.openNewVisitModal = function(patientId, opts={}) {
           </select>
           ${patientId?`<input type="hidden" name="patientId" value="${patientId}">`:''}
         </label>
-        <label>تاريخ الزيارة<input type="date" name="date" class="input" value="${U.todayISO()}"></label>
+        <label>تاريخ الزيارة<input type="date" name="date" class="input" value="${U.todayISO()}" required>
+          <small id="err-date" class="text-bad" style="display:none">تاريخ الزيارة مطلوب</small>
+        </label>
         <label>نوع الزيارة
           <select name="visitType" class="input">${visitTypes.map(v => `<option ${opts.visitType===v.name?'selected':''}>${U.esc(v.name)}</option>`).join('')}</select>
         </label>
@@ -67,7 +69,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
             <option value="">بدون تحديد</option>
             ${doctors.filter(d=>d.active!==false).map(d => `<option>${U.esc(d.name)}</option>`).join('')}
           </select>
-          <small id="doctor-hint" class="text-bad" style="display:none">مفيش دكتور محدد — الزيارة هتتسجل من غير دكتور</small>
+          <small id="doctor-hint" class="text-bad" style="display:none">اختر دكتور الشيفت — مطلوب عشان حساب الدكاترة</small>
         </label>
         <label class="span-2">التشخيص<input name="diagnosis" class="input"></label>
       </form>
@@ -83,6 +85,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
         <input type="number" id="svc-price" class="input" placeholder="السعر (جنيه)" min="0" step="0.01" style="width:150px">
         <button type="button" class="btn" id="add-svc-btn">+ إضافة خدمة</button>
       </div>
+      <div class="muted-sm" id="svc-price-note" style="display:none;margin:-6px 0 8px"></div>
       <div class="muted-sm" style="margin:-4px 0 10px">السعر يُكتب يدويًا لكل حالة — لا يوجد سعر افتراضي أو ثابت للخدمة.</div>
       <div class="table-wrap">
         <table class="table table-compact">
@@ -90,6 +93,8 @@ Views.openNewVisitModal = function(patientId, opts={}) {
           <tbody id="visit-items-tbody"></tbody>
         </table>
       </div>
+      <div id="err-items" class="text-bad" style="display:none">أضف خدمة بسعرها أو اكتب المبلغ المدفوع</div>
+      <div id="warn-free" class="text-bad" style="display:none">زيارة بدون مقابل — هتتسجل من غير دخل</div>
 
       <div class="form-grid" style="margin-top:10px">
         <label>نوع الخصم
@@ -98,9 +103,16 @@ Views.openNewVisitModal = function(patientId, opts={}) {
         <label>قيمة الخصم<input type="number" id="discount-value" class="input" value="0" min="0"></label>
         <label>المدفوع الآن
           <span style="display:flex;gap:6px;align-items:center">
-            <input type="number" id="paid-now" class="input" value="0" min="0" inputmode="decimal" style="flex:1">
+            <input type="number" id="paid-now" class="input" value="" placeholder="0" min="0" inputmode="decimal" style="flex:1">
             <button type="button" class="btn btn-sm" id="pay-full-btn" title="حط المدفوع = الإجمالي">دفع الكل</button>
           </span>
+        </label>
+        <label>طريقة الدفع
+          <select id="pay-method" class="input">
+            <option value="">اختر طريقة الدفع...</option>
+            ${paymentMethods.map(m => `<option>${U.esc(m.name)}</option>`).join('')}
+          </select>
+          <small id="err-method" class="text-bad" style="display:none">طريقة الدفع مطلوبة لما يكون فيه مبلغ مدفوع</small>
         </label>
         <label class="span-2">ملاحظات الطبيب<textarea id="doctor-notes" class="input" rows="2"></textarea></label>
       </div>
@@ -119,12 +131,18 @@ Views.openNewVisitModal = function(patientId, opts={}) {
     const itemsTbody = overlay.querySelector('#visit-items-tbody');
     const renderItems = () => {
       itemsTbody.innerHTML = lineItems.map((it,i) => `<tr>
-        <td>${U.esc(it.serviceName)}</td><td>${U.esc(it.tooth||'-')}</td>
+        <td>${U.esc(it.serviceName)}${it.fromPrev && it.refPrice ? `<div class="muted-sm">سعر الزيارة السابقة (${U.fmtDate(it.prevDate)}): ${U.money(it.refPrice)}${Number(it.price) === 0 ? ` <button type="button" class="btn btn-sm" data-use-ref="${i}">احسبها بالسعر ده</button>` : ''}</div>` : ''}</td><td>${U.esc(it.tooth||'-')}</td>
         <td><input type="number" class="input input-sm item-price" data-i="${i}" value="${it.price}"></td>
         <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td>
       </tr>`).join('') || `<tr><td colspan="4" class="empty-cell">لم تُضَف خدمات بعد</td></tr>`;
       itemsTbody.querySelectorAll('.item-price').forEach(inp => inp.addEventListener('input', () => {
-        lineItems[Number(inp.dataset.i)].price = Number(inp.value)||0; recalcTotals();
+        const it = lineItems[Number(inp.dataset.i)];
+        it.price = Number(inp.value)||0;
+        recalcTotals();
+      }));
+      itemsTbody.querySelectorAll('[data-use-ref]').forEach(b => b.addEventListener('click', () => {
+        const it = lineItems[Number(b.dataset.useRef)];
+        it.price = Number(it.refPrice||0); it.edited = true; renderItems(); recalcTotals();
       }));
       itemsTbody.querySelectorAll('[data-rm]').forEach(b => b.addEventListener('click', () => {
         lineItems.splice(Number(b.dataset.rm),1); renderItems(); recalcTotals();
@@ -146,6 +164,9 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const ex = overlay.querySelector('#tot-excess');
       ex.style.display = paid > total ? 'block' : 'none';
       ex.textContent = paid > total ? `المدفوع أكبر من قيمة الزيارة بـ ${U.money(paid-total)} — هيتسجل كله كدفعة` : '';
+      const wf = overlay.querySelector('#warn-free');
+      const isFollowup = overlay.querySelector('select[name="visitType"]').value === 'متابعة';
+      if (wf) wf.style.display = (isFollowup && lineItems.length > 0 && total === 0 && paid === 0) ? 'block' : 'none';
     };
     renderItems(); recalcTotals();
     if (opts.prefillServiceName) {
@@ -157,6 +178,49 @@ Views.openNewVisitModal = function(patientId, opts={}) {
     const docHint = overlay.querySelector('#doctor-hint');
     const syncDoctorHint = () => { docHint.style.display = docSel.value ? 'none' : 'block'; };
     docSel.addEventListener('change', syncDoctorHint); syncDoctorHint();
+
+    /* ===== سعر المتابعة: بنجيب سعر الخدمة من الزيارة السابقة للمريض (بنفس اسم الخدمة) ===== */
+    let prevVisit = null, prevPriced = [];
+    const computePrev = () => {
+      const pid = Number(overlay.querySelector('#visit-patient-select').value || patientId || 0);
+      prevVisit = null; prevPriced = [];
+      if (!pid) return;
+      const vs = allVisits.filter(v => !v.isDeleted && Number(v.patientId) === pid)
+        .sort((a,b) => String(b.date||'').localeCompare(String(a.date||'')) || (b.id - a.id));
+      prevVisit = vs[0] || null;
+      if (!prevVisit) return;
+      prevPriced = allVisitServices.filter(x => x.visitId === prevVisit.id)
+        .map(x => ({ serviceId: x.serviceId, serviceName: x.serviceName, price: Number(x.price||0), tooth: x.tooth||'' }))
+        .filter(l => l.price > 0);
+    };
+    /* سعر الزيارة السابقة بيتعرض كمرجع بس (مش بيتحسب على المريض تاني) — يتحول لتحميل على الزيارة الجديدة لو دوّس «احسبها بالسعر ده» أو كتب سعر بنفسه */
+    const addPrevLines = () => {
+      if (!prevVisit || !prevPriced.length || lineItems.some(it => it.fromPrev)) return;
+      for (const l of prevPriced) lineItems.push({ serviceId: l.serviceId, serviceName: l.serviceName, tooth: '', price: 0, fromPrev: true, prevDate: prevVisit.date, refPrice: l.price, edited: false });
+      renderItems(); recalcTotals();
+    };
+    const removePrevLines = () => {
+      const before = lineItems.length;
+      for (let i = lineItems.length - 1; i >= 0; i--) if (lineItems[i].fromPrev && !lineItems[i].edited) lineItems.splice(i, 1);
+      if (lineItems.length !== before) { renderItems(); recalcTotals(); }
+    };
+    const typeSel = overlay.querySelector('select[name="visitType"]');
+    const syncTypePrefill = () => { if (typeSel.value === 'متابعة') addPrevLines(); else removePrevLines(); recalcTotals(); };
+    computePrev(); syncTypePrefill();
+    typeSel.addEventListener('change', syncTypePrefill);
+    const patientSel = overlay.querySelector('#visit-patient-select');
+    if (patientSel && !patientSel.disabled) patientSel.addEventListener('change', () => { computePrev(); syncTypePrefill(); });
+    const svcSelEl = overlay.querySelector('#svc-select'), svcPriceEl = overlay.querySelector('#svc-price'), svcNoteEl = overlay.querySelector('#svc-price-note');
+    svcSelEl.addEventListener('change', () => {
+      const name = (svcSelEl.selectedOptions[0] || {}).dataset ? svcSelEl.selectedOptions[0].dataset.name : '';
+      const hit = prevPriced.find(l => l.serviceName === name);
+      if (hit) {
+        svcNoteEl.textContent = `الخدمة دي اتاخدت في زيارة ${U.fmtDate(prevVisit.date)} بسعر ${U.money(hit.price)} — لو هتحاسب عليها تاني اكتب السعر`;
+        svcNoteEl.style.display = 'block';
+      } else {
+        svcNoteEl.textContent = ''; svcNoteEl.style.display = 'none';
+      }
+    });
     if (opts.focusPrice) overlay.querySelector('#svc-price').focus();
     overlay.querySelector('#pay-full-btn').addEventListener('click', () => {
       overlay.querySelector('#paid-now').value = String(currentTotal());
@@ -173,6 +237,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       sel.value = ''; overlay.querySelector('#svc-tooth').value = ''; priceInput.value = '';
       renderItems(); recalcTotals();
     });
+    overlay.querySelector('#pay-method').addEventListener('change', (e) => { if (e.target.value) { const el = overlay.querySelector('#err-method'); if (el) el.style.display = 'none'; } });
     overlay.querySelector('#discount-type').addEventListener('change', recalcTotals);
     overlay.querySelector('#discount-value').addEventListener('input', recalcTotals);
     overlay.querySelector('#paid-now').addEventListener('input', recalcTotals);
@@ -193,21 +258,52 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const dType = overlay.querySelector('#discount-type').value;
       const dVal = Number(overlay.querySelector('#discount-value').value)||0;
       const total = U.discountedTotal(subtotal, dType, dVal);
-      let paid = Math.max(0, Number(overlay.querySelector('#paid-now').value)||0);
-      if (lineItems.length === 0 && paid === 0) { U.toast('أضف خدمة واحدة على الأقل أو اكتب المبلغ المدفوع', 'error'); return; }
+      const paidRaw = String(overlay.querySelector('#paid-now').value).trim();
+      const paidEntered = paidRaw !== '';                       // فاضي ≠ صفر متسجل
+      let paid = paidEntered ? Math.max(0, Number(paidRaw)||0) : 0;
+      /* ===== الحقول المطلوبة قبل الحفظ: دكتور الشيفت، التاريخ، خدمة بسعر أو مبلغ مدفوع، طريقة الدفع لو فيه دفع ===== */
+      const setErr = (sel, on) => { const e = overlay.querySelector(sel); if (e) e.style.display = on ? 'block' : 'none'; };
+      const dateEl = overlay.querySelector('input[name="date"]');
+      const methodEl = overlay.querySelector('#pay-method');
+      const hasPricedLine = lineItems.some(it => Number(it.price||0) > 0);
+      const freeAllowed = typeSel.value === 'متابعة' && lineItems.length > 0;   // متابعة بدون مقابل: مسموحة بتأكيد واحد
+      /* كل محاولة حفظ بتعيد حساب القواعد، فالناقص بس هو اللي بيفضل معلم عليه */
+      const docMissing = !docSel.value;
+      const dateMissing = !dateEl.value;
+      const itemsMissing = !hasPricedLine && paid === 0 && !freeAllowed;
+      const methodMissing = paid > 0 && !methodEl.value;
+      docHint.style.display = docMissing ? 'block' : 'none';
+      setErr('#err-date', dateMissing);
+      setErr('#err-items', itemsMissing);
+      setErr('#err-method', methodMissing);
+      const missing = [];
+      if (docMissing) missing.push(docSel);
+      if (dateMissing) missing.push(dateEl);
+      if (itemsMissing) missing.push(overlay.querySelector('#visit-items-tbody'));
+      if (methodMissing) missing.push(methodEl);
+      if (missing.length) {
+        const first = missing[0];
+        if (first.scrollIntoView) first.scrollIntoView({ block: 'center' });
+        if (first.focus) first.focus({ preventScroll: true });
+        return;
+      }
+      if (!hasPricedLine && paid === 0 && freeAllowed) {
+        const okFree = await U.confirm('زيارة بدون مقابل — كل الخدمات بسعر صفر ومفيش دفع مسجل. هتتسجل من غير دخل على اليوم ده. تحفظ كده؟');
+        if (!okFree) { overlay.querySelector('#paid-now').focus(); return; }
+      }
       // المبلغ اللي بيتكتب في «المدفوع الآن» مايتلغيش أبدًا: لو أكبر من قيمة الزيارة بنسأله وننسجله كامل
-      if (paid > total) {
-        const ok = await U.confirm(`المدفوع (${U.money(paid)}) أكبر من قيمة الزيارة (${U.money(total)}). هيتسجل المبلغ كله (${U.money(paid)}) كدفعة على الزيارة بتاريخ ${U.fmtDate(data.date)}، والمتبقي هيبقى صفر. تحفظ كده؟`);
+      if (paid > total && total > 0) {
+        const ok = await U.confirm(`المدفوع (${U.money(paid)}) أكبر من قيمة الزيارة (${U.money(total)}). هيتسجل المبلغ كله (${U.money(paid)}) كدفعة بتاريخ ${U.fmtDate(data.date)} وهينزل من المتبقي على المريض. تحفظ كده؟`);
         if (!ok) { overlay.querySelector('#paid-now').focus(); return; }
       }
       const visitId = await DB.add('visits', {
         patientId: Number(data.patientId), appointmentId: opts.appointmentId || null,
         date: data.date, visitType: data.visitType, diagnosis: data.diagnosis || '', doctorNotes: overlay.querySelector('#doctor-notes').value,
         doctorName: data.doctorName || '', doctorPercent: await doctorPercentFor(data.doctorName),
-        discountType: dType, discountValue: dVal, subtotal, total, paid, remaining: Math.max(0, total - paid), createdAt: new Date().toISOString(), isDeleted: false,
+        discountType: dType, discountValue: dVal, subtotal, total, paid, paidEntered, remaining: Math.max(0, total - paid), createdAt: new Date().toISOString(), isDeleted: false,
       });
       for (const it of lineItems) await DB.add('visitServices', { visitId, serviceId: it.serviceId, serviceName: it.serviceName, tooth: it.tooth||'', price: it.price, qty: 1 });
-      if (paid > 0) await DB.add('payments', { patientId: Number(data.patientId), visitId, date: data.date, amount: paid, method: 'كاش', notes: 'دفعة عند تسجيل الزيارة', createdAt: new Date().toISOString() });
+      if (paid > 0) await DB.add('payments', { patientId: Number(data.patientId), visitId, date: data.date, amount: paid, method: methodEl.value, notes: 'دفعة عند تسجيل الزيارة', createdAt: new Date().toISOString() });
       if (opts.prefillService && opts.prefillService.id) {
         await DB.put('treatmentPlans', { ...opts.prefillService, status: 'مكتمل', convertedVisitId: visitId });
       }
@@ -424,4 +520,4 @@ async function deleteVisitFlow(visit, onDone) {
   for (const t of linkedPlans) await DB.put('treatmentPlans', { ...t, convertedVisitId: null, status: 'مخطط' });
   await DB.delete('visits', visit.id);
   U.toast('تم حذف الزيارة'); onDone();
-}
+       }
