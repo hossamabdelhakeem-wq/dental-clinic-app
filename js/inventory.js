@@ -292,9 +292,568 @@ function stripTableLines(src) {
   for (let i = 0; i < W * H; i++) if (kill[i]) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255; }
   ctx.putImageData(im, 0, 0); return c;
 }
+/* ---------- قراءة الجدول بالبكسل (grid pipeline) ----------
+   بدل قراءة الصورة كلها كلمات متناثرة: بنلاقي خطوط الجدول نفسها، نقصّ كل خلية لوحدها،
+   ونقرا الأعمدة الرقمية بحروف مسموحة أرقام بس. بعد القراءة بنستخدم حساب الفاتورة
+   (العدد × السعر = إجمالي السطر، ومجموع الأسطر = إجمالي الفاتورة) كمرجع نصلّح بيه القراءة الغلط. */
+const GRID_DIG = '0123456789.٠١٢٣٤٥٦٧٨٩٫';
+const GRID_HDR = {
+  name: ['الصنف', 'صنف', 'البيان', 'بيان', 'الوصف', 'وصف', 'المنتج', 'منتج', 'item', 'items', 'description', 'product'],
+  qty: ['الكميه', 'كميه', 'الكمية', 'العدد', 'عدد', 'qty', 'quantity', 'pcs'],
+  price: ['سعر', 'السعر', 'price', 'rate'],
+  total: ['الاجمالي', 'اجمالي', 'اجمالى', 'المبلغ', 'مبلغ', 'القيمه', 'قيمه', 'total', 'amount'],
+};
+const GRID_FOOT_KW = ['اجمالي الفاتوره', 'اجمالي', 'الاجمالي', 'المجموع', 'مجموع', 'الخصم', 'الضريبه', 'الصافي', 'المدفوع', 'المتبقي', 'total', 'discount', 'tax', 'net', 'paid', 'balance'];
+const GRID_KW6 = ['اجمالي', 'الخصم', 'الضريبه', 'الصافي', 'المدفوع', 'المتبقي'];
+const GRID_FOOT_LABELS = {
+  gross: ['اجمالي الفاتوره', 'اجمالي', 'الاجمالي', 'المجموع', 'مجموع', 'grand', 'subtotal', 'total'],
+  discount: ['الخصم', 'خصم', 'discount'],
+  tax: ['الضريبه', 'ضريبه', 'vat', 'tax'],
+  net: ['الصافي', 'صافي', 'المطلوب', 'net'],
+  paid: ['المدفوع', 'مدفوع', 'paid'],
+  remaining: ['المتبقي', 'متبقي', 'الرصيد', 'رصيد', 'balance', 'remaining'],
+};
+const medN = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const medUp = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+function levG(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 99;
+  const dp = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0]; dp[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] !== b[j - 1] ? 1 : 0));
+      prev = cur;
+    }
+  }
+  return dp[b.length];
+}
+function fuzzyInG(txt, words) {
+  const k = nk(txt);
+  if (!k) return false;
+  const toks = k.split(/\s+/).filter(Boolean);
+  for (const w of words) {
+    const wk = nk(w);
+    if (!wk) continue;
+    for (const t0 of (toks.length ? toks : [k])) {
+      const t = t0.replace(/[.,]/g, '');
+      if (!t) continue;
+      if (t === wk || (wk.length >= 3 && t.includes(wk)) || (t.length >= 3 && wk.includes(t))) return true;
+      if (wk.length >= 4 && levG(t, wk) <= 1) return true;
+      if (wk.length >= 6 && levG(t, wk) <= 2) return true;
+    }
+  }
+  return false;
+}
+const ARD_G = '٠١٢٣٤٥٦٧٨٩';
+const FIX_G = { O: '0', o: '0', A: '4', S: '5', s: '5', l: '1', I: '1', B: '8', G: '6', Z: '2', T: '7' };
+function numTokenG(s) {
+  if (s == null) return null;
+  let t = String(s).split('').map(c => ARD_G.includes(c) ? String(ARD_G.indexOf(c)) : c).join('');
+  if (/[0-9]/.test(t) && !/[\u0600-\u06FF]/.test(t)) {
+    const fixed = t.replace(/[OoASslIBGZT]/g, ch => FIX_G[ch]);
+    if (/^[\d.,\-+\s]*$/.test(fixed.trim())) t = fixed;
+  }
+  t = t.replace(/٫/g, '.').replace(/٬/g, ',');
+  t = t.replace(/(ج\.?م\.?|جنيه|egp|l\.?e\.?)$/i, '').trim();
+  t = t.replace(/[^0-9.,\-+]/g, '');
+  if (/^[-+]?\d+,\d{2}$/.test(t)) t = t.replace(',', '.');
+  if (!/^[-+]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/.test(t)) return null;
+  return parseFloat(t.replace(/,/g, ''));
+}
+function cleanNameG(s) {
+  return String(s || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[|_]/g, ' ').replace(/[~{}()\[\]<>]+/g, ' ')
+    .replace(/\s+/g, ' ').replace(/^[ .,\-—–]+|[ .,\-—–]+$/g, '').trim();
+}
+/* --- مسح البكسل (بدون DOM): d = مصفوفة بكسلات غامقة --- */
+function scanHlinesG(d, W, H) {
+  const minrun = W * 0.22;
+  const rows = [];
+  for (let y = 0; y < H; y++) {
+    let best = null, run = 0, st = 0;
+    for (let x = 0; x <= W; x++) {
+      if (x < W && d[y * W + x]) { if (!run) st = x; run++; }
+      else { if (run > minrun && (!best || run > best[1] - best[0])) best = [st, st + run]; run = 0; }
+    }
+    if (best) rows.push([y, best[0], best[1]]);
+  }
+  const groups = [];
+  for (const r of rows) {
+    const g = groups[groups.length - 1];
+    if (g && r[0] - g[g.length - 1][0] <= 3 && g.length < 10) g.push(r);
+    else groups.push([r]);
+  }
+  return groups.map(g => [medUp(g.map(t => t[0])), medUp(g.map(t => t[1])), medUp(g.map(t => t[2]))]);
+}
+function pickTableG(lines, W) {
+  const strong = lines.filter(l => l[2] - l[1] >= 0.5 * W);
+  if (strong.length < 4) return null;
+  let best = null;
+  for (let i = 0; i < strong.length; i++) {
+    const seq = [strong[i]];
+    for (let j = i + 1; j < strong.length; j++) {
+      const dd = strong[j][0] - seq[seq.length - 1][0];
+      const ds = seq.slice(1).map((l, k) => l[0] - seq[k][0]);
+      const m = ds.length ? medN(ds) : dd;
+      if ((0.55 * m <= dd && dd <= 1.7 * m) || (ds.length && dd > 1.7 * m && dd < 3.2 * m)) seq.push(strong[j]);
+      else if (dd > 3.2 * m) break;
+    }
+    if (!best || seq.length > best.length) best = seq;
+  }
+  return best && best.length >= 4 ? best : null;
+}
+function fillGapsG(lines, table, W) {
+  const md = medN(table.slice(1).map((l, k) => l[0] - table[k][0]));
+  const tx0 = Math.min(...table.map(l => l[1])), tx1 = Math.max(...table.map(l => l[2]));
+  const out = [table[0]];
+  for (let k = 1; k < table.length; k++) {
+    const prev = out[out.length - 1], cur = table[k];
+    const gap = cur[0] - prev[0];
+    if (gap > 1.45 * md) {
+      const n = Math.round(gap / md);
+      for (let m = 1; m < n; m++) {
+        const py = prev[0] + m * md;
+        const cands = lines.filter(l => Math.abs(l[0] - py) <= 0.35 * md && (l[2] - l[1]) >= 0.22 * W
+          && Math.min(l[2], tx1) - Math.max(l[1], tx0) > 0.5 * (l[2] - l[1]));
+        if (cands.length) { cands.sort((a, b) => (Math.abs(a[0] - py) - Math.abs(b[0] - py)) || ((b[2] - b[1]) - (a[2] - a[1]))); out.push(cands[0]); }
+      }
+    }
+    out.push(cur);
+  }
+  return [out, md];
+}
+function extendTableG(table, lines, md, W) {
+  const tx0 = Math.min(...table.map(l => l[1])), tx1 = Math.max(...table.map(l => l[2]));
+  const ok = (l, py) => Math.abs(l[0] - py) <= 0.4 * md && (l[2] - l[1]) >= 0.25 * W && Math.min(l[2], tx1) - Math.max(l[1], tx0) > 0.4 * (l[2] - l[1]);
+  for (;;) {
+    const py = table[table.length - 1][0] + md;
+    const cands = lines.filter(l => l[0] > table[table.length - 1][0] + 0.5 * md && ok(l, py));
+    if (!cands.length) break;
+    cands.sort((a, b) => (Math.abs(a[0] - py) - Math.abs(b[0] - py)) || ((b[2] - b[1]) - (a[2] - a[1])));
+    table.push(cands[0]);
+    if (table.length > 60) break;
+  }
+  for (;;) {
+    const py = table[0][0] - md;
+    if (py < 0) break;
+    const cands = lines.filter(l => l[0] < table[0][0] - 0.5 * md && ok(l, py));
+    if (!cands.length) break;
+    cands.sort((a, b) => (Math.abs(a[0] - py) - Math.abs(b[0] - py)) || ((b[2] - b[1]) - (a[2] - a[1])));
+    table.unshift(cands[0]);
+    if (table.length > 60) break;
+  }
+  return table;
+}
+function vsepsG(d, W, y0, y1, xa, xb) {
+  const bh = y1 - y0, need = Math.max(0.55 * bh, 8), xs = [];
+  for (let x = Math.max(0, xa - 2); x < Math.min(W, xb + 3); x++) {
+    let run = 0, found = false;
+    for (let y = y0; y <= y1; y++) {
+      if (d[y * W + x]) { run++; if (run >= need) { found = true; break; } }
+      else run = 0;
+    }
+    if (found) xs.push(x);
+  }
+  const cl = [];
+  for (const x of xs) {
+    const g = cl[cl.length - 1];
+    if (g && x - g[g.length - 1] <= 4) g.push(x);
+    else cl.push([x]);
+  }
+  return cl.map(c => medN(c)).sort((a, b) => a - b);
+}
+/* --- قصّ وتجهيز الخلايا (DOM) --- */
+function darkMaskG(canvas, thr) {
+  const W = canvas.width, H = canvas.height;
+  const im = canvas.getContext('2d').getImageData(0, 0, W, H).data;
+  const d = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) d[i] = im[i * 4] < thr ? 1 : 0;
+  return { d, W, H };
+}
+function cropG(canvas, xa, xb, y0, y1, scale, mode) {
+  xa = Math.max(0, Math.round(xa)); xb = Math.min(canvas.width, Math.round(xb));
+  y0 = Math.max(0, Math.round(y0)); y1 = Math.min(canvas.height, Math.round(y1));
+  const w = Math.max(1, xb - xa), h = Math.max(1, y1 - y0);
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(canvas, xa, y0, w, h, 0, 0, c.width, c.height);
+  if (mode === 'bw' || mode === 'inv') {
+    const im = ctx.getImageData(0, 0, c.width, c.height); const dd = im.data;
+    if (mode === 'bw') {
+      let sum = 0; const n = c.width * c.height;
+      for (let i = 0; i < n; i++) sum += dd[i * 4];
+      const m = sum / n;
+      for (let i = 0; i < n; i++) { const v = dd[i * 4] < m ? 0 : 255; dd[i * 4] = dd[i * 4 + 1] = dd[i * 4 + 2] = v; }
+    } else {
+      for (let i = 0; i < dd.length; i += 4) { dd[i] = 255 - dd[i]; dd[i + 1] = 255 - dd[i + 1]; dd[i + 2] = 255 - dd[i + 2]; }
+    }
+    ctx.putImageData(im, 0, 0);
+  }
+  return c;
+}
+function cellCropG(canvas, xa, xb, y0, y1, scale, mode) {
+  const my = Math.max(2, Math.round((y1 - y0) * 0.14));
+  return cropG(canvas, xa + 4, Math.max(xa + 6, xb - 4), y0 + my, y1 - my, scale, mode);
+}
+function inkFracG(d, W, xa, xb, y0, y1) {
+  xa = Math.max(0, Math.round(xa)); xb = Math.min(W, Math.round(xb));
+  y0 = Math.max(0, Math.round(y0)); y1 = Math.round(y1);
+  let n = 0, tot = 0;
+  for (let y = y0; y < y1; y++) for (let x = xa; x < xb; x++) { tot++; n += d[y * W + x]; }
+  return tot ? n / tot : 0;
+}
+async function ocrTextG(w, canvas, psm, whitelist) {
+  await w.setParameters({ tessedit_pageseg_mode: String(psm), tessedit_char_whitelist: whitelist || '' });
+  const { data } = await w.recognize(canvas);
+  return cleanNameG(data.text || '');
+}
+async function ocrWordsG(w, canvas, psm, scaleBack) {
+  await w.setParameters({ tessedit_pageseg_mode: String(psm), tessedit_char_whitelist: '' });
+  const { data } = await w.recognize(canvas, {}, { blocks: true, text: true });
+  const words = [];
+  (data.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => (p.lines || []).forEach(l => (l.words || []).forEach(wd => {
+    const text = cleanTok(wd.text);
+    if (text && wd.confidence > 25) words.push({ text, x0: wd.bbox.x0 / scaleBack, x1: wd.bbox.x1 / scaleBack, y: (wd.bbox.y0 + wd.bbox.y1) / 2 / scaleBack, h: (wd.bbox.y1 - wd.bbox.y0) / scaleBack });
+  }))));
+  return words;
+}
+async function ocrDigitsG(w, src, xa, xb, y0, y1) {
+  const t1 = await ocrTextG(w, cellCropG(src, xa, xb, y0, y1, 3), 7, GRID_DIG);
+  const outs = [t1];
+  if (!/[0-9٠-٩]/.test(t1 || '')) {
+    outs.push(await ocrTextG(w, cellCropG(src, xa, xb, y0, y1, 3, 'bw'), 7, GRID_DIG));
+    outs.push(await ocrTextG(w, cellCropG(src, xa, xb, y0, y1, 2), 8, GRID_DIG));
+  }
+  return outs.filter(Boolean);
+}
+/* --- القراءة الكاملة للجدول: بترجع الخلايا الخام + التذييل، والتصليح الحسابي في buildGridResult --- */
+async function ocrGridInvoice(canvas, onProgress) {
+  const say = (t) => { if (onProgress) onProgress(t); };
+  const { d, W, H } = darkMaskG(canvas, 150);
+  const lines = scanHlinesG(d, W, H);
+  let table = pickTableG(lines, W);
+  if (!table) return null;
+  const fg = fillGapsG(lines, table, W); table = fg[0]; const md = fg[1];
+  table = extendTableG(table, lines, md, W);
+  const bands = [];
+  for (let k = 0; k < table.length - 1; k++) {
+    const y0 = table[k][0], y1 = table[k + 1][0];
+    if (y1 - y0 < 12) continue;
+    bands.push({ y0, y1, xa: Math.min(table[k][1], table[k + 1][1]), xb: Math.max(table[k][2], table[k + 1][2]) });
+  }
+  if (bands.length < 2) return null;
+  for (const b of bands) {
+    const seps = vsepsG(d, W, b.y0, b.y1, b.xa, b.xb).filter(s => b.xa + 8 <= s && s <= b.xb - 8);
+    b.bounds = [b.xa, ...seps, b.xb];
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let j = 1; j < b.bounds.length - 1; j++) {
+        if (b.bounds[j] - b.bounds[j - 1] < 16 || b.bounds[j + 1] - b.bounds[j] < 16) { b.bounds.splice(j, 1); changed = true; break; }
+      }
+    }
+  }
+  const cnts = bands.map(b => b.bounds.length - 1);
+  let ncols = cnts[0], bestCnt = 0;
+  cnts.forEach(c => { const n = cnts.filter(x => x === c).length; if (n > bestCnt) { bestCnt = n; ncols = c; } });
+  const good = bands.filter(b => b.bounds.length - 1 === ncols).map(b => [(b.y0 + b.y1) / 2, b.bounds]);
+  let canon = null, midy = 0;
+  if (good.length) {
+    midy = medN(good.map(g => g[0]));
+    canon = [];
+    for (let j = 0; j <= ncols; j++) {
+      const xs = good.map(g => [g[0] - midy, g[1][j]]);
+      const mx = xs.reduce((s, x) => s + x[0], 0) / xs.length;
+      const myv = xs.reduce((s, x) => s + x[1], 0) / xs.length;
+      const den = xs.reduce((s, x) => s + (x[0] - mx) * (x[0] - mx), 0) || 1;
+      const slope = xs.reduce((s, x) => s + (x[0] - mx) * (x[1] - myv), 0) / den;
+      canon.push([myv - slope * mx, slope]);
+    }
+  }
+  const ccenters = canon ? canon.slice(0, ncols).map((c, j) => (c[0] + canon[j + 1][0]) / 2) : null;
+  say('قراءة الجدول…');
+  const w = await getOcrWorker();
+  const b0 = bands[0];
+  const hdrTxt = [];
+  for (let j = 0; j < b0.bounds.length - 1; j++) hdrTxt.push(cleanNameG(await ocrTextG(w, cellCropG(canvas, b0.bounds[j], b0.bounds[j + 1], b0.y0, b0.y1, 3), 7)));
+  const colmap = {};
+  if (ccenters) {
+    hdrTxt.forEach((t, j) => {
+      const cx = (b0.bounds[j] + b0.bounds[j + 1]) / 2;
+      let cj = 0, bd = 1e18;
+      ccenters.forEach((cc, c) => { const dd = Math.abs(cc - cx); if (dd < bd) { bd = dd; cj = c; } });
+      for (const cat of ['name', 'qty', 'price', 'total']) if (fuzzyInG(t, GRID_HDR[cat]) && colmap[cat] == null) colmap[cat] = cj;
+    });
+  }
+  const nNumHdr = hdrTxt.filter(t => numTokenG(t) !== null).length;
+  const hasHeader = Object.keys(colmap).length >= 2 || (Object.keys(colmap).length >= 1 && nNumHdr === 0);
+  const itemsBands = hasHeader ? bands.slice(1) : bands;
+  let nameCol = colmap.name;
+  if (nameCol == null && canon) {
+    nameCol = 0; let bw = -1;
+    for (let c = 0; c < ncols; c++) { const wd = canon[c + 1][0] - canon[c][0]; if (wd > bw) { bw = wd; nameCol = c; } }
+  }
+  const grid = []; let fstart = null; let fb = [];
+  for (let bi = 0; bi < itemsBands.length; bi++) {
+    const b = itemsBands[bi];
+    const nseps = b.bounds.length - 1;
+    const ymid0 = (b.y0 + b.y1) / 2;
+    let consistent = false;
+    if (canon) {
+      const pred0 = canon.map(c2 => c2[0] + c2[1] * (ymid0 - midy));
+      consistent = b.bounds.length === pred0.length && pred0.every((pv, j) => Math.abs(b.bounds[j] - pv) <= 16);
+    }
+    if (ncols >= 3 && (nseps === 1 || (bi > 2 && !consistent))) {
+      const my = Math.max(2, Math.round((b.y1 - b.y0) * 0.18));
+      let txt = cleanNameG(await ocrTextG(w, cropG(canvas, 0, W, b.y0 + my, b.y1 - my, 2), 7));
+      if (bi > 2 && !GRID_KW6.some(k => fuzzyInG(txt, [k]))) {
+        for (const [psm2, sc2] of [[6, 3], [7, 3]]) {
+          const t2 = cleanNameG(await ocrTextG(w, cropG(canvas, 0, W, b.y0 + my, b.y1 - my, sc2), psm2));
+          if (GRID_KW6.filter(k => fuzzyInG(t2, [k])).length > GRID_KW6.filter(k => fuzzyInG(txt, [k])).length) txt = t2;
+        }
+      }
+      if (fuzzyInG(txt, GRID_FOOT_KW)) { fstart = bi; fb = itemsBands.slice(bi); break; }
+      if (nseps === 1) {
+        const row = { y: ymid0, cells: new Array(ncols).fill(null), b };
+        row.cells[nameCol] = { kind: 'name', text: txt };
+        grid.push(row);
+        continue;
+      }
+    }
+    const row = { y: ymid0, cells: new Array(ncols).fill(null), b };
+    for (let j = 0; j < b.bounds.length - 1; j++) {
+      const cx = (b.bounds[j] + b.bounds[j + 1]) / 2;
+      let cj = j;
+      if (ccenters) { let bd = 1e18; ccenters.forEach((cc, c) => { const dd = Math.abs(cc - cx); if (dd < bd) { bd = dd; cj = c; } }); }
+      if (cj >= ncols) continue;
+      if (inkFracG(d, W, b.bounds[j] + 4, b.bounds[j + 1] - 4, b.y0 + 3, b.y1 - 3) < 0.003) continue;
+      if (cj === nameCol) {
+        row.cells[cj] = { kind: 'name', text: cleanNameG(await ocrTextG(w, cellCropG(canvas, b.bounds[j], b.bounds[j + 1], b.y0, b.y1, 3), 7)) };
+      } else {
+        row.cells[cj] = { kind: 'num', cands: await ocrDigitsG(w, canvas, b.bounds[j], b.bounds[j + 1], b.y0, b.y1) };
+      }
+    }
+    grid.push(row);
+    say(`قراءة الجدول… (صف ${grid.length})`);
+  }
+  if (fstart === null) {
+    for (let i = 0; i < grid.length; i++) {
+      const joined = grid[i].cells.filter(c => c && c.kind === 'name').map(c => c.text || '').join(' ');
+      const hasLatin = grid[i].cells.some(c => c && c.kind === 'name' && /[A-Za-z]{4,}/.test(c.text || ''));
+      if (fuzzyInG(joined, GRID_FOOT_KW) && !hasLatin) { fstart = i; fb = itemsBands.slice(i); grid.length = i; break; }
+    }
+  }
+  const roles = { name: nameCol };
+  for (const cat of ['qty', 'price', 'total']) if (colmap[cat] != null) roles[cat] = colmap[cat];
+  const want = ['qty', 'price', 'total'].filter(c => roles[c] == null);
+  let seq;
+  if (nameCol === ncols - 1) { seq = []; for (let c = nameCol - 1; c >= 0; c--) seq.push(c); }
+  else if (nameCol === 0) { seq = []; for (let c = 1; c < ncols; c++) seq.push(c); }
+  else seq = Array.from({ length: ncols }, (_, c) => c).filter(c => c !== nameCol);
+  for (const c of seq) { if (Object.values(roles).includes(c)) continue; if (want.length) roles[want.shift()] = c; }
+  const cellVal = (row, cat) => {
+    const c = row.cells[roles[cat]];
+    if (!c || c.kind !== 'num') return null;
+    for (const cd of c.cands) { const v = numTokenG(cd); if (v !== null) return v; }
+    return null;
+  };
+  for (const row of grid) {
+    const q = cellVal(row, 'qty'), p = cellVal(row, 'price'), t = cellVal(row, 'total');
+    if (q !== null && p !== null && t !== null && Math.abs(q * p - t) <= Math.max(0.02 * Math.abs(t), 0.5)) continue;
+    for (const cat of ['qty', 'price', 'total']) {
+      const ci = roles[cat];
+      if (ci == null) continue;
+      let c = row.cells[ci];
+      if (!c) c = row.cells[ci] = { kind: 'num', cands: [] };
+      if (c.kind !== 'num') continue;
+      const b = row.b;
+      const pred = canon ? canon.map(c2 => c2[0] + c2[1] * (row.y - midy)) : b.bounds;
+      const xa = pred[ci], xb = pred[ci + 1];
+      if (xa == null || xb == null || xb - xa < 8) continue;
+      const vars = [
+        await ocrTextG(w, cellCropG(canvas, xa, xb, b.y0, b.y1, 3, 'bw'), 7, GRID_DIG),
+        await ocrTextG(w, cellCropG(canvas, xa, xb, b.y0, b.y1, 3), 8, GRID_DIG),
+        await ocrTextG(w, cellCropG(canvas, xa, xb, b.y0, b.y1, 4), 7, GRID_DIG),
+        await ocrTextG(w, cellCropG(canvas, xa, xb, b.y0, b.y1, 3, 'inv'), 7, GRID_DIG),
+      ];
+      vars.forEach(v => { if (v && !c.cands.includes(v)) c.cands.push(v); });
+    }
+  }
+  if (fstart === null) {
+    const isJunk = (row) => {
+      const nm = row.cells[roles.name];
+      const nmT = nm && nm.kind === 'name' ? (nm.text || '') : '';
+      if (/[A-Za-z\u0600-\u06FF]{4,}/.test(nmT)) return false;
+      const cv = (cat) => {
+        const c = row.cells[roles[cat]];
+        if (!c || c.kind !== 'num') return [];
+        return c.cands.map(x => numTokenG(x)).filter(v => v !== null);
+      };
+      const q = cv('qty')[0], p = cv('price')[0], t = cv('total')[0];
+      return !(q != null && p != null && t != null && Math.abs(q * p - t) <= Math.max(0.02 * Math.abs(t), 0.5));
+    };
+    for (let i = 0; i < grid.length; i++) {
+      if (i >= 3 && isJunk(grid[i])) { fstart = i; fb = itemsBands.slice(i, i + 4); grid.length = i; break; }
+    }
+  }
+  let fbY = [];
+  if (fb.length) fbY = fb.map(b => [b.y0, b.y1]);
+  else {
+    const fy0 = table[table.length - 1][0];
+    const follow = lines.filter(l => l[0] > fy0 + 0.45 * md && (l[2] - l[1]) >= 0.3 * W && l[0] <= fy0 + 4.6 * md).sort((a, b) => a[0] - b[0]);
+    let prev = fy0;
+    for (const l of follow.slice(0, 4)) { fbY.push([prev + 2, l[0] - 2]); prev = l[0]; }
+    if (fbY.length < 3) fbY.push([prev + 2, Math.min(H, fy0 + Math.round(4.5 * md))]);
+  }
+  const footerLines = [];
+  const ALL_LBL = ['اجمالي', 'الاجمالي', 'المجموع', 'الفاتوره', 'الخصم', 'الضريبه', 'الصافي', 'المدفوع', 'المتبقي', 'total', 'discount', 'tax', 'net', 'paid', 'balance'];
+  for (const [a, b] of fbY.slice(0, 4)) {
+    if (b - a < 10) continue;
+    let best = null;
+    for (const [psm, sc, bwm] of [[7, 2, false], [7, 3, false], [6, 2, false], [7, 3, true]]) {
+      const ws = await ocrWordsG(w, cropG(canvas, 0, W, a, b, sc, bwm ? 'bw' : undefined), psm, sc);
+      const hits = ws.filter(wd => fuzzyInG(wd.text, ALL_LBL)).length;
+      const nums = ws.filter(wd => numTokenG(wd.text) !== null).length;
+      const score = hits * 3 + nums;
+      if (!best || score > best.score) best = { score, ws };
+      if (hits >= 2 && nums >= 2) break;
+    }
+    if (best && best.ws.length) {
+      best.ws.forEach(wd => { wd.y += a; });
+      footerLines.push({ y: (a + b) / 2, a, b, words: best.ws });
+    }
+  }
+  const footer = {};
+  for (const fl of footerLines) {
+    const words = fl.words.filter(wd => wd.text.replace(/[\u200e\u200f]/g, '').replace(/^[|. ]+|[|. ]+$/g, '')).sort((a, b) => a.x0 - b.x0);
+    const isLabel = (w2) => Object.values(GRID_FOOT_LABELS).some(l2 => fuzzyInG(w2.text, l2));
+    for (const key of Object.keys(GRID_FOOT_LABELS)) {
+      if (footer[key] != null) continue;
+      for (const wd of words) {
+        if (!fuzzyInG(wd.text, GRID_FOOT_LABELS[key])) continue;
+        const lefts = words.filter(w2 => w2.x1 <= wd.x0 + 3 && numTokenG(w2.text) !== null && !isLabel(w2)).sort((a, b) => b.x1 - a.x1);
+        if (lefts.length) { footer[key] = numTokenG(lefts[0].text); break; }
+        const rightEdge = Math.max(0, ...words.filter(w2 => w2.x1 <= wd.x0 + 3 && isLabel(w2)).map(w2 => w2.x1));
+        if (wd.x0 - rightEdge > 12) {
+          const v = numTokenG(await ocrTextG(w, cropG(canvas, rightEdge, wd.x0, fl.a, fl.b, 3), 7, GRID_DIG));
+          if (v !== null) { footer[key] = v; break; }
+        }
+      }
+    }
+  }
+  return {
+    hasHeader, colmap, ncols, nameCol, roles, footer,
+    grid: grid.map(r => ({ y: r.y, cells: r.cells })),
+    footerLines,
+    tableBottom: grid.length ? itemsBands[grid.length - 1].y1 : table[table.length - 1][0], W,
+  };
+}
+/* --- التصليح الحسابي وبناء النتيجة (نقي — بيتختبر بـ node) --- */
+function buildGridResult(gres) {
+  const roles = gres.roles;
+  const cvals = (row, cat) => {
+    const c = row.cells[roles[cat]];
+    if (!c || c.kind !== 'num') return [];
+    const out = [];
+    for (const cd of (c.cands || [])) { const v = numTokenG(cd); if (v !== null && !out.includes(v)) out.push(v); }
+    return out;
+  };
+  const repairRow = (row) => {
+    const Q = cvals(row, 'qty'), P = cvals(row, 'price'), T = cvals(row, 'total');
+    let best = null;
+    for (const q of [...Q, null]) for (const p of [...P, null]) for (const t of [...T, null]) {
+      let qq = q, pp = p, tt = t;
+      if (qq === null && pp !== null && pp !== 0 && tt !== null) qq = tt / pp;
+      if (pp === null && qq !== null && qq !== 0 && tt !== null) pp = tt / qq;
+      if (tt === null && qq !== null && pp !== null) tt = qq * pp;
+      if (qq === null || pp === null || tt === null) continue;
+      const resid = Math.abs(qq * pp - tt);
+      const derived = (q === null ? 1 : 0) + (p === null ? 1 : 0) + (t === null ? 1 : 0);
+      if (!best || derived < best.derived || (derived === best.derived && resid < best.resid)) best = { derived, resid, q: qq, p: pp, t: tt };
+    }
+    if (!best) return null;
+    return { q: best.q, p: best.p, t: best.t, ok: best.resid <= Math.max(0.02 * Math.abs(best.t), 0.5) };
+  };
+  const items = [];
+  for (const row of gres.grid) {
+    const nameCell = row.cells[roles.name];
+    const nm = nameCell && nameCell.kind === 'name' ? cleanNameG(nameCell.text) : '';
+    const r = repairRow(row);
+    if (!r) {
+      if (nm && hasLetters(nm) && items.length) items[items.length - 1].name = (items[items.length - 1].name + ' ' + nm).trim();
+      continue;
+    }
+    items.push({ name: nm, qty: r2n(r.q), unitPrice: r2n(r.p), total: r2n(r.t), conf: r.ok && hasLetters(nm) ? 'ok' : 'check' });
+  }
+  let sum = r2n(items.reduce((s, it) => s + (it.total || 0), 0));
+  let gross = gres.footer && gres.footer.gross != null ? gres.footer.gross : null;
+  const footNums = [];
+  (gres.footerLines || []).forEach(fl => fl.words.forEach(wd => { const v = numTokenG(wd.text); if (v !== null) footNums.push(v); }));
+  if (gross != null && sum > gross + 0.5) {
+    // الإجمالي المقروء أصغر من مجموع البنود — غالبًا اتقرا غلط؛ ندور على رقم قريب من المجموع
+    let bestV = null;
+    footNums.forEach(v => { if (Math.abs(v - sum) <= Math.max(0.02 * sum, 1) && (bestV === null || Math.abs(v - sum) < Math.abs(bestV - sum))) bestV = v; });
+    gross = bestV;
+  }
+  let recovered = false;
+  if (gross != null && gross - sum > 0.5 && gross - sum <= gross * 0.5) {
+    // سطر ناقص قدّ الفرق بالظبط — بنسترجعه من أرقام سطر التذييل لو لقيناه
+    const diff = r2n(gross - sum);
+    for (const fl of (gres.footerLines || []).slice(0, 2)) {
+      const nums = fl.words.map(wd => numTokenG(wd.text)).filter(v => v !== null);
+      if (nums.some(v => Math.abs(v - diff) < 0.5)) {
+        const nm = fl.words.filter(wd => numTokenG(wd.text) === null && hasLetters(wd.text)).map(wd => wd.text).join(' ');
+        items.push({ name: cleanNameG(nm) || '(بند مسترجع من فرق الإجمالي)', qty: 1, unitPrice: diff, total: diff, conf: 'check' });
+        sum = r2n(sum + diff); recovered = true;
+        break;
+      }
+    }
+  }
+  const f = gres.footer || {};
+  const total = gross != null ? gross : (sum || null);
+  let discount = f.discount != null ? f.discount : null;
+  let tax = f.tax != null ? f.tax : null;
+  let net = f.net != null ? f.net : null;
+  let paid = f.paid != null ? f.paid : null;
+  let remaining = f.remaining != null ? f.remaining : null;
+  if (net == null && gross != null && discount != null) net = r2n(gross - discount + (tax || 0));
+  if (discount == null && gross != null && net != null && gross + (tax || 0) > net) discount = r2n(gross + (tax || 0) - net);
+  if (remaining == null && net != null && paid != null) remaining = r2n(net - paid);
+  if (paid == null && net != null && remaining != null) paid = r2n(net - remaining);
+  const partialFooter = gross != null && (discount == null || net == null);
+  return {
+    items, total, discount, tax, net, paid, remaining,
+    hasHeader: !!gres.hasHeader, gridOk: true, recoveredRow: recovered, partialFooter,
+    sumCheck: gross != null && Math.abs(sum - gross) <= 0.5,
+  };
+}
+function mergeGridPages(grids) {
+  const items = []; let last = null;
+  grids.forEach(g => { if (g && g.items && g.items.length) { items.push(...g.items); last = g; } });
+  if (!last) return null;
+  return Object.assign({}, last, { items });
+}
+async function gridWithMeta(grid, canvas, say) {
+  say('قراءة بيانات الرأس…');
+  let meta = null;
+  try { meta = parseInvoice(await ocrOnce(stripTableLines(canvas), '6')); } catch (e) { meta = null; }
+  const parsed = {
+    supplier: meta ? meta.supplier : '', invoiceNo: meta ? meta.invoiceNo : '', date: meta ? meta.date : '',
+    total: grid.total, items: grid.items, rawText: meta ? meta.rawText : '',
+    discount: grid.discount, tax: grid.tax, net: grid.net, paid: grid.paid, remaining: grid.remaining,
+    hasHeader: grid.hasHeader, source: 'ocr-grid',
+  };
+  if (meta) ['discount', 'tax', 'net', 'paid', 'remaining', 'total'].forEach(k => { if (parsed[k] == null && meta[k] != null) parsed[k] = meta[k]; });
+  if (grid.partialFooter) parsed.rawText = (parsed.rawText ? parsed.rawText + '\n' : '') + '[تنبيه: تذييل الفاتورة اتقرا جزئيًا — راجع الإجمالي والخصم]';
+  return parsed;
+}
+
 async function ocrOnce(canvas, psm) {
   const w = await getOcrWorker();
-  await w.setParameters({ tessedit_pageseg_mode: psm });
+  await w.setParameters({ tessedit_pageseg_mode: psm, tessedit_char_whitelist: '' });
   const { data } = await w.recognize(canvas, {}, { blocks: true, text: true });
   const words = [];
   (data.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => (p.lines || []).forEach(l => (l.words || []).forEach(wd => {
@@ -387,16 +946,27 @@ async function extractInvoice(file, onProgress) {
     if (r.chars >= 25) { tokens = r.tokens; source = 'pdf-text'; }
     else {
       say('الـ PDF صورة ممسوحة — بنقرأه بالـ OCR…');
+      const grids = [], pageCanvases = [];
       for (let p = 1; p <= r.pages; p++) {
-        const page = await r.pdf.getPage(p); const vp = page.getViewport({ scale: 2.2 });
+        const page = await r.pdf.getPage(p);
+        const vp1 = page.getViewport({ scale: 1 });
+        const sc = Math.max(2.2, 2400 / Math.max(vp1.width, vp1.height));
+        const vp = page.getViewport({ scale: sc });
         const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
         await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-        tokens.push(...await ocrCanvas(c, say, (p - 1) * 100000));
+        pageCanvases.push(c);
+        grids.push(await ocrGridInvoice(c, say).catch(() => null));
       }
+      const merged = mergeGridPages(grids.filter(g => g && g.items && g.items.length >= 2).length ? grids : []);
+      if (merged && merged.items.length >= 2) return await gridWithMeta(merged, pageCanvases[0], say);
+      for (let p = 0; p < pageCanvases.length; p++) tokens.push(...await ocrCanvas(pageCanvases[p], say, p * 100000));
     }
   } else {
     say('تجهيز الصورة…');
-    tokens = await ocrCanvas(await blobToCanvas(file), say, 0);
+    const canvas = await blobToCanvas(file);
+    const grid = await ocrGridInvoice(canvas, say).catch(() => null);
+    if (grid && grid.items && grid.items.length >= 2) return await gridWithMeta(grid, canvas, say);
+    tokens = await ocrCanvas(canvas, say, 0);
   }
   const parsed = parseInvoice(tokens); parsed.source = source;
   return parsed;
