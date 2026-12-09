@@ -41,14 +41,17 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
           </select>
           ${patientId?`<input type="hidden" name="patientId" value="${patientId}">`:''}
         </label>
-        <label class="span-2">الزيارة (اختياري)
+        <label class="span-2">الزيارة
           <select name="visitId" class="input" id="pay-visit-select">
             <option value="">بدون ربط بزيارة محددة</option>
             ${visits.map(v => `<option value="${v.id}" ${visitId===v.id?'selected':''}>${U.fmtDate(v.date)} — متبقي ${U.money(v.remaining)}</option>`).join('')}
           </select>
         </label>
         <label>التاريخ<input type="date" name="date" class="input" value="${U.todayISO()}"></label>
-        <label>المبلغ *<input required type="number" name="amount" class="input" min="0"></label>
+        <label>المبلغ *
+          <input type="number" name="amount" class="input" id="pay-amount" min="0" inputmode="decimal" placeholder="اكتب المبلغ" aria-required="true">
+          <small id="err-amount" class="text-bad" style="display:none">اكتب مبلغ الدفعة (لو المبلغ صفر اكتب ٠)</small>
+        </label>
         <label>طريقة الدفع
           <select name="method" class="input">${methods.map(m => `<option>${U.esc(m.name)}</option>`).join('')}</select>
         </label>
@@ -65,9 +68,17 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
           pvisits.map(v => `<option value="${v.id}">${U.fmtDate(v.date)} — متبقي ${U.money(v.remaining)}</option>`).join('');
       });
     }
+    overlay.querySelector('#pay-amount').addEventListener('input', () => {
+      if (String(overlay.querySelector('#pay-amount').value).trim() !== '') { const e = overlay.querySelector('#err-amount'); if (e) e.style.display = 'none'; }
+    });
     overlay.querySelector('#save-payment-btn').addEventListener('click', async () => {
       const form = overlay.querySelector('#payment-form');
       if (!form.reportValidity()) return;
+      const amountEl = overlay.querySelector('#pay-amount');
+      const amountRaw = String(amountEl.value).trim();
+      const setAmountErr = (on) => { const e = overlay.querySelector('#err-amount'); if (e) e.style.display = on ? 'block' : 'none'; };
+      if (amountRaw === '') { setAmountErr(true); amountEl.scrollIntoView({ block: 'center' }); amountEl.focus({ preventScroll: true }); return; }
+      setAmountErr(false);
       const data = Object.fromEntries(new FormData(form).entries());
       const amount = Number(data.amount);
       let linkedVisit = null;
