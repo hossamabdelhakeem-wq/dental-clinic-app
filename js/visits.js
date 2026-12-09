@@ -63,10 +63,11 @@ Views.openNewVisitModal = function(patientId, opts={}) {
           <select name="visitType" class="input">${visitTypes.map(v => `<option ${opts.visitType===v.name?'selected':''}>${U.esc(v.name)}</option>`).join('')}</select>
         </label>
         <label>دكتور الشيفت
-          <select name="doctorName" class="input">
+          <select name="doctorName" class="input" id="visit-doctor">
             <option value="">بدون تحديد</option>
             ${doctors.filter(d=>d.active!==false).map(d => `<option>${U.esc(d.name)}</option>`).join('')}
           </select>
+          <small id="doctor-hint" class="text-bad" style="display:none">مفيش دكتور محدد — الزيارة هتتسجل من غير دكتور</small>
         </label>
         <label class="span-2">التشخيص<input name="diagnosis" class="input"></label>
       </form>
@@ -152,6 +153,10 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const o = [...s.options].find(x => x.value && x.textContent.trim() === opts.prefillServiceName);
       if (o) s.value = o.value;
     }
+    const docSel = overlay.querySelector('#visit-doctor');
+    const docHint = overlay.querySelector('#doctor-hint');
+    const syncDoctorHint = () => { docHint.style.display = docSel.value ? 'none' : 'block'; };
+    docSel.addEventListener('change', syncDoctorHint); syncDoctorHint();
     if (opts.focusPrice) overlay.querySelector('#svc-price').focus();
     overlay.querySelector('#pay-full-btn').addEventListener('click', () => {
       overlay.querySelector('#paid-now').value = String(currentTotal());
