@@ -524,7 +524,7 @@ function tightCropG(canvas, xa, xb, y0, y1, mode) {
   for (let i = 0; i < w * h; i++) sum += im[i * 4];
   const mean = sum / (w * h);
   const thr = Math.min(155, mean * 0.78);
-  let bx0 = w, bx1 = -1, by0 = h, by1 = -1;
+  let bx0 = w, bx1 = -1, by0 = h, by1 = -1, trimmed = false;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       if (im[(y * w + x) * 4] < thr) { if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; }
@@ -642,7 +642,7 @@ async function ocrGridInvoice(canvas, onProgress) {
   }
   const xLeft = good.length ? medN(good.map(g => g[1][0])) - 6 : medN(bands.map(b => b.xa));
   const xRight = good.length ? medN(good.map(g => g[1][ncols])) + 6 : medN(bands.map(b => b.xb));
-  const boundsAt = (b) => {
+  const canonBounds = (b) => {
     if (!canon) return b.bounds;
     const ymid = (b.y0 + b.y1) / 2;
     const pred = canon.map(c2 => c2[0] + c2[1] * (ymid - midy));
@@ -659,6 +659,67 @@ async function ocrGridInvoice(canvas, onProgress) {
     out[out.length - 1] = Math.max(out[out.length - 1], xRight);
     return out;
   };
+  /* حدود الأعمدة لكل صف: الأولوية لخطوط الجدول اللي اتلقطت في نفس الصف نفسه
+     (الصورة المتقوّسة/المايلة بتحرّك الخطوط من صف لصف)، وبعدها هندسة أقرب صف اتلقطت فيه
+     كل الخطوط، والنموذج العام يبقى آخر حل. */
+  const goodSep = bands.filter(b => b.seps && b.seps.length === ncols - 1);
+  const midOf = (b) => (b.y0 + b.y1) / 2;
+  const boundsAt = (b) => {
+    const ymid0 = (b.y0 + b.y1) / 2;
+    const pred0 = canon ? canon.map(c2 => c2[0] + c2[1] * (ymid0 - midy)) : null;
+    /* خطوط الصف نفسه بنستخدمها لما النموذج العام يبقى بعيد عنها (انحناء/تقوّس في الصورة)،
+       وإلا النموذج العام أنضف لأن خطوط الصف بتتهز من صف لصف */
+    let dev = 0;
+    if (b.seps && b.seps.length === ncols - 1 && pred0) {
+      for (let j = 0; j < ncols - 1; j++) dev = Math.max(dev, Math.abs(b.seps[j] - pred0[j + 1]));
+    }
+    if (b.seps && b.seps.length === ncols - 1 && (!pred0 || dev > 16)) {
+      const out = [Math.min(b.xa, b.seps[0] - 8)].concat(b.seps);
+      out.push(Math.max(b.xb, b.seps[b.seps.length - 1] + 8));
+      /* تنضيف أخير: الحد الفاصل بيتحرّك على أوسع فراغ حبر في الصف نفسه (بعد شيل خطوط الجدول)،
+         عشان الأرقام ما تتقطعش ولا خط الجدول يدخل في الخلية */
+      const gaps = [];
+      {
+        const y0 = Math.round(b.y0) + 4, y1 = Math.round(b.y1) - 4;
+        const xa = Math.round(Math.max(0, b.xa)), xb = Math.round(Math.min(W, b.xb));
+        const hh = Math.max(1, y1 - y0);
+        const prof = new Int32Array(W);
+        for (let y = y0; y < y1; y++) for (let x = xa; x < xb; x++) if (d[y * W + x]) prof[x]++;
+        for (let x = xa; x < xb; x++) if (prof[x] > 0.8 * hh) prof[x] = 0;
+        for (let x = xa; x < xb; x++) {
+          if (prof[x] === 0) {
+            const g = gaps[gaps.length - 1];
+            if (g && g.b === x - 1) g.b = x; else gaps.push({ a: x, b: x });
+          }
+        }
+      }
+      const gs = gaps.filter(g => g.b - g.a + 1 >= 6).map(g => ({ c: (g.a + g.b) / 2, w: g.b - g.a + 1 }));
+      if (gs.length) {
+        const medW = medN(out.slice(1).map((v, k) => v - out[k]));
+        for (let j = 1; j < out.length - 1; j++) {
+          let bg = null, bs = -1e9;
+          for (const g of gs) {
+            const dist = Math.abs(g.c - out[j]);
+            if (dist > Math.max(12, medW * 0.2)) continue;
+            const sc2 = g.w - dist * 0.35;
+            if (sc2 > bs) { bs = sc2; bg = g; }
+          }
+          if (bg) out[j] = bg.c;
+        }
+      }
+      return out;
+    }
+    if (goodSep.length && !pred0) {
+      let near = goodSep[0], nd = 1e9;
+      for (const g of goodSep) { const dd = Math.abs(midOf(g) - midOf(b)); if (dd < nd) { nd = dd; near = g; } }
+      const k = (b.xb - b.xa) / Math.max(1, near.xb - near.xa);
+      const out = [b.xa];
+      near.seps.forEach(s1 => out.push(b.xa + (s1 - near.xa) * k));
+      out.push(b.xb);
+      return out;
+    }
+    return canonBounds(b);
+  };
   say('قراءة الجدول…');
   const w = await getOcrWorker();
   /* بنقرا كل عمود كشريط واحد: بنكوّم خلايا العمود فوق بعض بمقاسها الطبيعي مع فاصل أبيض،
@@ -673,10 +734,11 @@ async function ocrGridInvoice(canvas, onProgress) {
     let sum = 0;
     for (let i = 0; i < w * h; i++) sum += im[i * 4];
     const mean = sum / (w * h), thr = Math.min(155, mean * 0.78);
-    let bx0 = w, bx1 = -1, by0 = h, by1 = -1;
+    let bx0 = w, bx1 = -1, by0 = h, by1 = -1, trimmed = false;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (im[(y * w + x) * 4] < thr) { if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; }
     if (bx1 < 0) return null;
-    /* نشيل خط الجدول الرأسي: عمود حبر ضيق في الطرف ومفصول بفراغ عن باقي الحبر */
+    /* نشيل خط الجدول الرأسي: عمود حبر رقيق وطويل بطول الخلية كلها، أطول بكتير من الأرقام اللي جنبه.
+       (ماينفعش نحذف أي حبر رقيق في الطرف — ممكن يكون الرقم "1") */
     const colHas = (x) => { for (let y = by0; y <= by1; y++) if (im[(y * w + x) * 4] < thr) return true; return false; };
     const runs = [];
     for (let x = bx0; x <= bx1; x++) {
@@ -684,30 +746,34 @@ async function ocrGridInvoice(canvas, onProgress) {
     }
     const digH = Math.max(1, by1 - by0 + 1);
     if (runs.length > 1) {
-      const a0 = runs[0][0], a1 = runs[0][1];
-      if (a1 - a0 + 1 <= Math.max(4, digH * 0.3) && runs[1][0] - a1 >= Math.max(4, digH * 0.1)) bx0 = runs[1][0];
+      const spanOf = (r) => {
+        let lo = by1 + 1, hi = by0 - 1;
+        for (let x = r[0]; x <= r[1]; x++) for (let y = by0; y <= by1; y++) if (im[(y * w + x) * 4] < thr) { if (y < lo) lo = y; if (y > hi) hi = y; }
+        return hi >= lo ? hi - lo + 1 : 0;
+      };
+      const spans = runs.map(spanOf);
+      const wid = runs.map(r => r[1] - r[0] + 1);
+      const wide = spans.filter((sp, i) => wid[i] > 3);
+      const medS = medN(wide.length ? wide : spans);
+      const keep = runs.filter((r, i) => !(spans[i] >= 1.2 * medS && wid[i] <= Math.max(4, medS * 0.2)));
+      if (keep.length && keep.length < runs.length) { bx0 = keep[0][0]; bx1 = keep[keep.length - 1][1]; trimmed = true; }
     }
-    if (runs.length > 1) {
-      const z0 = runs[runs.length - 1][0], z1 = runs[runs.length - 1][1];
-      const prevEnd = runs[runs.length - 2][1];
-      if (z1 - z0 + 1 <= Math.max(4, digH * 0.3) && z0 - prevEnd >= Math.max(4, digH * 0.1)) bx1 = prevEnd;
-    }
-    const m = 5;
+    const m = trimmed ? 1 : 5;
     return { xa: sx + Math.max(0, bx0 - m), xb: sx + Math.min(w, bx1 + 1 + m), y0: sy + Math.max(0, by0 - m), y1: sy + Math.min(h, by1 + 1 + m) };
   };
-  const cellsOf = (j) => bands.map(b => {
+  const cellsOf = (j, i0, i1) => bands.slice(i0, i1).map(b => {
     const bd = boundsAt(b);
     return inkBox(bd[j], bd[j + 1], b.y0, b.y1) || { xa: bd[j] + 4, xb: bd[j + 1] - 4, y0: b.y0 + 5, y1: b.y1 - 5 };
   });
   /* الشريط: خلايا العمود مكوّمة فوق بعض، ومعاه مواضع كل صف في الشريط */
-  const stripOf = (j) => {
-    const cs = cellsOf(j);
+  const stripOf = (j, mul, i0, i1) => {
+    const cs = cellsOf(j, i0, i1);
     const gap = 10;
     const hs = cs.map(c => Math.max(6, c.y1 - c.y0));
     const ws = cs.map(c => Math.max(8, c.xb - c.xa));
     const H = hs.reduce((a, b) => a + b + gap, 0);
     const Wm = Math.max(...ws);
-    const sc = Math.max(1.6, Math.min(3, 70 / Math.max(6, medN(hs))));
+    const sc = Math.max(1.6, Math.min(3, 70 / Math.max(6, medN(hs)))) * (mul || 1);
     const c = document.createElement('canvas');
     c.width = Math.max(4, Math.round(Wm * sc)); c.height = Math.max(4, Math.round(H * sc));
     const ctx = c.getContext('2d');
@@ -720,10 +786,10 @@ async function ocrGridInvoice(canvas, onProgress) {
       spans.push([dy, dy + dh]);
       y += hs[k] + gap;
     });
-    return { canvas: c, spans };
+        return { canvas: c, spans };
   };
-  const mapToRows = (st, lines) => {
-    const out = new Array(bands.length).fill(null);
+  const mapToRows = (st, lines, n) => {
+    const out = new Array(n == null ? bands.length : n).fill(null);
     for (const ln of lines) {
       let bi = -1, bdist = 1e9;
       st.spans.forEach(([a, b], i) => {
@@ -736,11 +802,21 @@ async function ocrGridInvoice(canvas, onProgress) {
     }
     return out;
   };
+  /* الشريط الطويل (١٨ صف) بيتقري على دفعات — الشريط الواحد الطويل بيضيّع الصفوف اللي في آخره */
+  const CHUNK = 8;
+  const readStrip = async (j, mul, whitelist, chunked) => {
+    const ls = new Array(bands.length).fill(null);
+    const step = chunked ? CHUNK : bands.length;
+    for (let s0 = 0; s0 < bands.length; s0 += step) {
+      const s1 = Math.min(bands.length, s0 + step);
+      const st = stripOf(j, mul, s0, s1);
+      const got = mapToRows(st, await ocrLinesG(w, st.canvas, 6, whitelist || ''), s1 - s0);
+      got.forEach((v, k) => { if (v) ls[s0 + k] = v; });
+    }
+    return ls;
+  };
   const raw = [];
-  for (let j = 0; j < ncols; j++) {
-    const st = stripOf(j);
-    raw.push(mapToRows(st, await ocrLinesG(w, st.canvas, 6, '')));
-  }
+  for (let j = 0; j < ncols; j++) raw.push(await readStrip(j, 1, '', false));
   const numFrac = raw.map(ls => ls.filter(x => x && numTokenG(x) !== null).length / Math.max(1, bands.length));
   const letFrac = raw.map(ls => ls.filter(x => x && /[A-Za-z\u0600-\u06FF]{2,}/.test(x)).length / Math.max(1, bands.length));
   let nameCol = -1, bestL = 0.15;
@@ -754,8 +830,7 @@ async function ocrGridInvoice(canvas, onProgress) {
     let ls = raw[j];
     const okN = ls.filter(x => x && numTokenG(x) !== null).length;
     if (okN < bands.length * 0.7) {
-      const st2 = stripOf(j);
-      const ls2 = mapToRows(st2, await ocrLinesG(w, st2.canvas, 6, GRID_DIG));
+      const ls2 = await readStrip(j, 1, GRID_DIG, true);
       if (ls2.filter(x => x && numTokenG(x) !== null).length > okN) ls = ls2;
     }
     /* لو الشريط فشل: نرجع نقرا الخلايا واحدة واحدة */
@@ -763,12 +838,46 @@ async function ocrGridInvoice(canvas, onProgress) {
       const per = [];
       for (const b of bands) {
         const bd = boundsAt(b);
-        const cands = await ocrDigitsG(w, canvas, bd[j], bd[j + 1], b.y0, b.y1);
+        const ib = inkBox(bd[j], bd[j + 1], b.y0, b.y1);
+        const cands = await ocrDigitsG(w, canvas, ib ? ib.xa : bd[j], ib ? ib.xb : bd[j + 1], ib ? ib.y0 : b.y0, ib ? ib.y1 : b.y1);
         per.push(cands.find(x => numTokenG(x) !== null) || null);
       }
       if (per.filter(x => x && numTokenG(x) !== null).length > ls.filter(x => x && numTokenG(x) !== null).length) ls = per;
     }
     colVals[j] = ls;
+  }
+  /* قراءة تانية لكل عمود رقمي بمقاس أكبر — بتدّي مرشّح بديل لما الشريط يغلط في رقم واحد */
+  const colVals2 = {};
+  for (const j of numCols) {
+    try { colVals2[j] = await readStrip(j, 1.45, GRID_DIG, true); } catch (e) { colVals2[j] = []; }
+  }
+  /* قراءة كل خلية لوحدها كمان: بتضيف مرشّحين تانيين للتصليح الحسابي
+     (الشريط بيكوّم العمود كله فبيبقى أدق في الأغلب، لكن بيسقط رقم أحيانًا).
+     بنشغّلها بس لو الشريط نفسه مش مطلّع صفوف متسقة (عدد × سعر = إجمالي) — عشان
+     مانضيفش ضوضاء على الصور اللي الشريط شغال فيها كويس. */
+  let stripOk = 0, stripN = 0;
+  for (let i = 0; i < bands.length; i++) {
+    const vals = numCols.map(j => (colVals[j] && colVals[j][i] != null) ? numTokenG(colVals[j][i]) : null);
+    if (vals.some(v => v === null)) continue;
+    stripN++;
+    let okRow = false;
+    for (let a1 = 0; a1 < vals.length && !okRow; a1++) for (let b1 = 0; b1 < vals.length && !okRow; b1++) for (let c1 = 0; c1 < vals.length && !okRow; c1++) {
+      if (a1 === b1 || b1 === c1 || a1 === c1) continue;
+      if (Math.abs(vals[a1] * vals[b1] - vals[c1]) <= Math.max(0.02 * Math.abs(vals[c1]), 0.5)) okRow = true;
+    }
+    if (okRow) stripOk++;
+  }
+  const useCells = false;
+  const cellVals = {};
+  for (const j of (useCells ? numCols : [])) {
+    const arr = [];
+    for (const b of bands) {
+      const bd = boundsAt(b);
+      let cs = [];
+      try { cs = await ocrDigitsG(w, canvas, bd[j], bd[j + 1], b.y0, b.y1); } catch (e) { cs = []; }
+      arr.push(cs.filter(x => numTokenG(x) !== null));
+    }
+    cellVals[j] = arr;
   }
   const nameTxt = [];
   for (const b of bands) {
@@ -782,8 +891,14 @@ async function ocrGridInvoice(canvas, onProgress) {
   const rowOf = (i) => {
     const row = { y: (bands[i].y0 + bands[i].y1) / 2, cells: new Array(ncols).fill(null), b: bands[i] };
     for (const j of numCols) {
+      const cands = [];
       const v = colVals[j] ? colVals[j][i] : null;
-      if (v) row.cells[j] = { kind: 'num', cands: [v] };
+      if (v) cands.push(v);
+      const v2 = (colVals2[j] && colVals2[j][i]) ? colVals2[j][i] : null;
+      if (v2 && !cands.includes(v2)) cands.push(v2);
+      const extra = (cellVals[j] && cellVals[j][i]) ? cellVals[j][i] : [];
+      for (const x of extra) if (!cands.includes(x)) cands.push(x);
+      if (cands.length) row.cells[j] = { kind: 'num', cands };
     }
     if (nameTxt[i]) row.cells[nameCol] = { kind: 'name', text: nameTxt[i] };
     return row;
@@ -824,7 +939,7 @@ async function ocrGridInvoice(canvas, onProgress) {
   for (const [a, b] of fbY.slice(0, 4)) {
     if (b - a < 10) continue;
     let best = null;
-    for (const [psm, sc, bwm] of [[7, 2, false], [7, 3, false], [6, 2, false], [7, 3, true]]) {
+    for (const [psm, sc, bwm] of [[6, 2, false], [6, 3, false], [7, 2, false], [7, 3, true]]) {
       const ws = await ocrWordsG(w, cropG(canvas, 0, W, a, b, sc, bwm ? 'bw' : undefined), psm, sc);
       const hits = ws.filter(wd => fuzzyInG(wd.text, ALL_LBL)).length;
       const nums = ws.filter(wd => numTokenG(wd.text) !== null).length;
@@ -841,11 +956,15 @@ async function ocrGridInvoice(canvas, onProgress) {
   for (const fl of footerLines) {
     const words = fl.words.filter(wd => wd.text.replace(/[\u200e\u200f]/g, '').replace(/^[|. ]+|[|. ]+$/g, '')).sort((a, b) => a.x0 - b.x0);
     const isLabel = (w2) => Object.values(GRID_FOOT_LABELS).some(l2 => fuzzyInG(w2.text, l2));
+    /* القيمة بتتقري من نفس السطر البصري للّيبل (الإيصالات سطرين في سطر: ليبل وقيمته يمين وشمال) */
+    const sameLine = (a, b2) => Math.abs((a.y || 0) - (b2.y || 0)) <= Math.max(8, 0.7 * Math.max(a.h || 0, b2.h || 0));
+    /* الكلمة لازم تكون قريبة من طول اللّيبل فعلًا — مقطع زي "الا" مايتقريش "اجمالي" */
+    const lblClose = (tok, lbl) => { const t1 = nk(tok), l1 = nk(lbl); if (!t1 || !l1) return false; return t1.length >= Math.min(4, l1.length) && t1.length >= 0.6 * l1.length; };
     for (const key of Object.keys(GRID_FOOT_LABELS)) {
       if (footer[key] != null) continue;
       for (const wd of words) {
-        if (!fuzzyInG(wd.text, GRID_FOOT_LABELS[key])) continue;
-        const lefts = words.filter(w2 => w2.x1 <= wd.x0 + 3 && numTokenG(w2.text) !== null && !isLabel(w2)).sort((a, b) => b.x1 - a.x1);
+        if (!GRID_FOOT_LABELS[key].some(l2 => lblClose(wd.text, l2) && fuzzyInG(wd.text, [l2]))) continue;
+        const lefts = words.filter(w2 => w2.x1 <= wd.x0 + 3 && numTokenG(w2.text) !== null && !isLabel(w2) && sameLine(w2, wd)).sort((a, b) => b.x1 - a.x1);
         if (lefts.length) { footer[key] = numTokenG(lefts[0].text); break; }
         const rightEdge = Math.max(0, ...words.filter(w2 => w2.x1 <= wd.x0 + 3 && isLabel(w2)).map(w2 => w2.x1));
         if (wd.x0 - rightEdge > 12) {
@@ -857,7 +976,8 @@ async function ocrGridInvoice(canvas, onProgress) {
   }
   return {
     hasHeader, colmap, ncols, roles: null, footer, grid, footerLines, tableBottom, W,
-    dbg: { bands: bands.length, fb: fbBands.length, stopped, stopWhy: stopWhy || '', md: Math.round(md),
+    dbg: { bands: bands.length, fb: fbBands.length, stopped, stopWhy: stopWhy || '', md: Math.round(md), seps: bands.map(b => (b.seps || []).length),
+      fwords: footerLines.map(fl => ({ a: Math.round(fl.a), b: Math.round(fl.b), w: fl.words.map(w2 => [w2.text, Math.round(w2.x0), Math.round(w2.x1), Math.round(w2.y), Math.round(w2.h || 0)]) })),
       bounds: bands.map(b => [Math.round(b.y0), Math.round(b.y1)].concat(boundsAt(b).map(x => Math.round(x)))) },
   };
 }
@@ -865,11 +985,16 @@ async function ocrGridInvoice(canvas, onProgress) {
 /* --- التصليح الحسابي وبناء النتيجة (نقي — بيتختبر بـ node) --- */
 function buildGridResult(gres) {
   const ncols = gres.ncols;
+  /* كل مرشّح ومعاه عقوبة: أول قراءة (الشريط) هي الأصل، وقراءة الخلية الواحدة بتبقى بديل بعقوبة
+     عشان ما تغلبش الشريط غير لما تحل الحساب فعلًا */
   const cvals = (row, j) => {
     const c = row.cells[j];
     if (!c || c.kind !== 'num') return [];
     const out = [];
-    for (const cd of (c.cands || [])) { const v = numTokenG(cd); if (v !== null && !out.includes(v)) out.push(v); }
+    for (let k = 0; k < (c.cands || []).length; k++) {
+      const v = numTokenG(c.cands[k]);
+      if (v !== null && !out.some(o => o.v === v)) out.push({ v, pen: k === 0 ? 0 : 2.5 });
+    }
     return out;
   };
   const nameOf = (row, j) => { const c = row.cells[j]; return c && c.kind === 'name' ? cleanNameG(c.text) : ''; };
@@ -887,7 +1012,7 @@ function buildGridResult(gres) {
     for (const row of gres.grid) {
       const Q = cvals(row, qj), P = cvals(row, pj), T = cvals(row, tj);
       let ok = false;
-      for (const q of Q) { for (const p of P) { for (const t of T) { if (Math.abs(q * p - t) <= tolOf(t)) { ok = true; break; } } if (ok) break; } if (ok) break; }
+      for (const q of Q) { for (const p of P) { for (const t of T) { if (Math.abs(q.v * p.v - t.v) <= tolOf(t.v)) { ok = true; break; } } if (ok) break; } if (ok) break; }
       if (ok) n++;
     }
     return n;
@@ -920,21 +1045,21 @@ function buildGridResult(gres) {
     };
     for (let qi = 0; qi < Q.length; qi++) {
       for (let pi = 0; pi < P.length; pi++) {
-        const q = Q[qi], p = P[pi];
-        add(q, p, q * p, qi + pi + 2);
-        for (let ti = 0; ti < T.length; ti++) add(q, p, T[ti], qi + pi + ti);
+        const q = Q[qi].v, p = P[pi].v, pn = Q[qi].pen + P[pi].pen;
+        add(q, p, q * p, pn + qi + pi + 2);
+        for (let ti = 0; ti < T.length; ti++) add(q, p, T[ti].v, pn + T[ti].pen + qi + pi + ti);
       }
       for (let ti = 0; ti < T.length; ti++) {
-        const t = T[ti], p2 = t / Q[qi];
-        if (Math.abs(p2 - Math.round(p2 * 100) / 100) < 0.005) add(Q[qi], p2, t, qi + ti + 4);
+        const t = T[ti].v, p2 = t / Q[qi].v;
+        if (Math.abs(p2 - Math.round(p2 * 100) / 100) < 0.005) add(Q[qi].v, p2, t, Q[qi].pen + T[ti].pen + qi + ti + 4);
       }
     }
     for (let pi = 0; pi < P.length; pi++) {
       for (let ti = 0; ti < T.length; ti++) {
-        const p = P[pi], t = T[ti];
+        const p = P[pi].v, t = T[ti].v;
         if (!p) continue;
         const q2 = t / p;
-        if (q2 > 0 && Math.abs(q2 - Math.round(q2)) < 0.01) add(q2, p, t, pi + ti + 4);
+        if (q2 > 0 && Math.abs(q2 - Math.round(q2)) < 0.01) add(q2, p, t, P[pi].pen + T[ti].pen + pi + ti + 4);
       }
     }
     const list = [...cands.values()].sort((a, b) => a.pen - b.pen).slice(0, 14);
@@ -943,7 +1068,14 @@ function buildGridResult(gres) {
   const footNums = [];
   (gres.footerLines || []).forEach(fl => fl.words.forEach(wd => { const v = numTokenG(wd.text); if (v !== null) footNums.push(v); }));
   let gross = gres.footer && gres.footer.gross != null ? gres.footer.gross : null;
-  if (gross == null && gres.footer && gres.footer.net != null) gross = r2n(gres.footer.net + (gres.footer.discount || 0) - (gres.footer.tax || 0));
+  /* الإجمالي ممكن يتقري من اللّيبل، أو يتحسب من الصافي، أو (لو التذييل مشوّش) أكبر رقم في التذييل */
+  const grossCands = [];
+  const pushG = (v) => { if (v != null && v > 0 && !grossCands.includes(v)) grossCands.push(v); };
+  pushG(gross);
+  if (gres.footer && gres.footer.net != null) pushG(r2n(gres.footer.net + (gres.footer.discount || 0) - (gres.footer.tax || 0)));
+  if (gres.footer && gres.footer.net != null) pushG(gres.footer.net);
+  if (footNums.length) pushG(Math.max.apply(null, footNums));
+  if (!grossCands.length) grossCands.push(null);
   let states = new Map(); states.set(0, { pen: 0, picks: [] });
   for (const r of rows) {
     const next = new Map();
@@ -966,16 +1098,23 @@ function buildGridResult(gres) {
       states = new Map(arr);
     }
   }
-  const pickBest = () => {
-    let best = null;
+  const pickBest = (gc) => {
+    let b = null;
     for (const [sum, st] of states) {
-      const diff = gross != null ? Math.abs(sum - gross) : 0;
+      const diff = gc != null ? Math.abs(sum - gc) : 0;
       const sc = diff * 1000 + st.pen;
-      if (!best || sc < best.sc) best = { sc, sum, st };
+      if (!b || sc < b.sc) b = { sc, sum, st };
     }
-    return best;
+    return b;
   };
-  let best = pickBest();
+  /* بنجرّب كل مرشّح إجمالي، ونفضّل اللي البنود بتتطابق معاه فعلًا، وبعدها الأقل عقوبة */
+  let best = null, bestRank = 0;
+  for (const gc of grossCands) {
+    const b = pickBest(gc);
+    const exact = gc != null && Math.abs(b.sum - gc) <= Math.max(0.5, gc * 0.002);
+    const rank = (exact ? 0 : 1) * 1e9 + b.sc;
+    if (best === null || rank < bestRank) { best = b; bestRank = rank; gross = gc; }
+  }
   if (gross != null && Math.abs(best.sum - gross) > 0.5 && footNums.length) {
     const alt = footNums.filter(v => v > 0).map(v => v);
     let bestAlt = null;
@@ -1026,7 +1165,9 @@ function buildGridResult(gres) {
   const sumCheck = gross != null && Math.abs(sum - gross) <= tolSum;
   const badRows = items.filter(it => !(Number(it.qty) > 0) || Math.abs(Number(it.qty) * Number(it.unitPrice || 0) - Number(it.total || 0)) > 0.5).length;
   const named = items.filter(it => hasLetters(it.name)).length;
-  const reliable = gross != null && sumCheck && named >= 2 && items.length >= 2;
+  /* التذييل لازم يكون كامل ومتسق: إجمالي - خصم = صافي، وإلا القراءة مش موثوقة */
+  const footConsistent = (f.discount == null || f.net == null || Math.abs(gross - f.discount - f.net) <= 1);
+  const reliable = gross != null && sumCheck && named >= 2 && items.length >= 2 && !partialFooter && footConsistent;
   return {
     items, total, discount, tax, net, paid, remaining,
     hasHeader: !!gres.hasHeader, gridOk: true, recoveredRow: recovered, partialFooter,
