@@ -1063,7 +1063,7 @@ function buildGridResult(gres) {
       }
     }
     const list = [...cands.values()].sort((a, b) => a.pen - b.pen).slice(0, 14);
-    return { nm, list, nums: Q.length + P.length + T.length };
+    return { nm, list, nums: Q.length + P.length + T.length, Q, P, T };
   });
   const footNums = [];
   (gres.footerLines || []).forEach(fl => fl.words.forEach(wd => { const v = numTokenG(wd.text); if (v !== null) footNums.push(v); }));
@@ -1122,33 +1122,31 @@ function buildGridResult(gres) {
     if (bestAlt !== null) gross = bestAlt;
     best = pickBest();
   }
+  /* السطر يتعتمد لو العدد والسعر مقروءين فعلًا في خلاياهم، والإجمالي إما مقروء أو حاصل ضربهم.
+     أي رقم اتصنّع عشان نطابق إجمالي الفاتورة مبيتعرضش — السطر بيتفرغ وبيتعلّم للمراجعة. */
+  const solidOf = (r, c) => {
+    if (!c) return false;
+    const has = (arr, v) => (arr || []).some(x => Math.abs(x.v - v) < 0.005);
+    const derivedTotal = !(r.T || []).length && Math.abs(c.t - r2n(c.q * c.p)) < 0.005;
+    return hasLetters(r.nm) && c.q > 0 && has(r.Q, c.q) && has(r.P, c.p) && (has(r.T, c.t) || derivedTotal) && Math.abs(c.q * c.p - c.t) <= tolOf(c.t);
+  };
+  /* لو التوفيق مع الإجمالي خلّى سطور كتير فاضية، نفضّل قراءة كل سطر لوحده (أقل عقوبة) */
+  let picks = best.st.picks;
+  const altPicks = rows.map(r => (r.list.length ? r.list[0] : null));
+  const blankOf = (ps) => rows.reduce((n, r, i) => n + (solidOf(r, ps[i]) ? 0 : 1), 0);
+  if (blankOf(altPicks) < blankOf(picks)) picks = altPicks;
   const items = [];
   rows.forEach((r, i) => {
-    const c = best.st.picks[i];
-    if (!c) { if (r.nm && hasLetters(r.nm)) items.push({ name: r.nm, qty: 1, unitPrice: 0, total: 0, conf: 'check' }); return; }
-    const ok = hasLetters(r.nm) && Math.abs(c.q * c.p - c.t) <= tolOf(c.t);
-    items.push({ name: r.nm, qty: c.q, unitPrice: c.p, total: c.t, conf: ok ? 'ok' : 'check' });
+    const c = picks[i];
+    if (!c) { if (r.nm && hasLetters(r.nm)) items.push({ name: r.nm, qty: null, unitPrice: null, total: null, conf: 'blank' }); return; }
+    /* السطر يتعتمد بس لو العدد والسعر جايين من أول قراءة للخلية، والإجمالي إما مقروء زي ما هو
+       أو حاصل ضربهم بالحساب. أي رقم اتصنّع عشان نطابق الإجمالي يتفرغ ويبان للمراجعة. */
+    if (!solidOf(r, c)) { items.push({ name: r.nm, qty: null, unitPrice: null, total: null, conf: 'blank' }); return; }
+    items.push({ name: r.nm, qty: c.q, unitPrice: c.p, total: c.t, conf: 'ok' });
   });
-  let sum = r2n(items.reduce((s, it) => s + (it.total || 0), 0));
-  let recovered = false;
-  if (gross != null && gross - sum > 0.5 && gross - sum <= gross * 0.5) {
-    const diff = r2n(gross - sum);
-    const zeroRows = items.filter(it => !(Number(it.total) > 0));
-    if (zeroRows.length === 1 && zeroRows[0].qty > 0) {
-      const zr = zeroRows[0];
-      zr.total = diff; zr.unitPrice = r2n(diff / (zr.qty || 1)); zr.conf = 'check';
-      sum = r2n(sum + diff); recovered = true;
-    }
-    for (const fl of recovered ? [] : (gres.footerLines || []).slice(0, 2)) {
-      const nums = fl.words.map(wd => numTokenG(wd.text)).filter(v => v !== null);
-      if (nums.some(v => Math.abs(v - diff) < 0.5)) {
-        const nm = fl.words.filter(wd => numTokenG(wd.text) === null && hasLetters(wd.text)).map(wd => wd.text).join(' ');
-        items.push({ name: cleanNameG(nm) || '(بند مسترجع من فرق الإجمالي)', qty: 1, unitPrice: diff, total: diff, conf: 'check' });
-        sum = r2n(sum + diff); recovered = true;
-        break;
-      }
-    }
-  }
+  let sum = r2n(items.reduce((s, it) => s + (Number(it.total) || 0), 0));
+  /* مفيش أرقام بتتصنّع عشان نطابق الإجمالي: السطر اللي مش واضح بيتفرغ وبيتعلّم للمراجعة */
+  const recovered = false;
   const f = gres.footer || {};
   const total = gross != null ? gross : (sum || null);
   let discount = f.discount != null ? f.discount : null;
@@ -1167,11 +1165,12 @@ function buildGridResult(gres) {
   const named = items.filter(it => hasLetters(it.name)).length;
   /* التذييل لازم يكون كامل ومتسق: إجمالي - خصم = صافي، وإلا القراءة مش موثوقة */
   const footConsistent = (f.discount == null || f.net == null || Math.abs(gross - f.discount - f.net) <= 1);
-  const reliable = gross != null && sumCheck && named >= 2 && items.length >= 2 && !partialFooter && footConsistent;
+  const pendingRows = items.filter(it => it.conf !== 'ok').length;
+  const reliable = gross != null && sumCheck && named >= 2 && items.length >= 2 && !partialFooter && footConsistent && pendingRows === 0;
   return {
     items, total, discount, tax, net, paid, remaining,
     hasHeader: !!gres.hasHeader, gridOk: true, recoveredRow: recovered, partialFooter,
-    sumCheck, sum, gross, roles, reliable, badRows,
+    sumCheck, sum, gross, roles, reliable, badRows, pendingRows,
   };
 }
 
@@ -1536,10 +1535,13 @@ async function openInvoiceReview(ex, fileInfo) {
   const known = new Set(items.map(i => i.nameKey));
   const suppliers = [...new Set(invoices.map(i => i.supplier).filter(Boolean))];
   const defCat = cats.find(c => /مواد|مستلزم/.test(c.name)) || cats[0] || null;
-  const rows = (ex.unreliable ? [] : ex.items).map(r => ({ name: r.name || '', qty: r.qty, unitPrice: r.unitPrice, conf: r.conf || 'ok' }));
+  /* كل سطر متقرأ بيتعرض. السطر اللي فيه رقم مش واضح بييجي فاضي ومتعلّم، مش مليان بتخمين */
+  const rows = ex.items.map(r => ({ name: r.name || '', qty: r.qty ?? null, unitPrice: r.unitPrice ?? null, conf: r.conf || 'ok' }));
+  const flaggedN = rows.filter(r => r.conf !== 'ok').length;
+  const needReview = flaggedN > 0 || ex.unreliable;
   const ov = U.openModal('مراجعة الفاتورة', `
-    ${ex.unreliable ? `<div class="card" style="margin-bottom:10px;border:2px solid #c0392b"><b class="text-bad">مش قادر أقرا الفاتورة دي بثقة.</b><div>مجموع البنود مش متطابق مع إجمالي الفاتورة، فمسحت القراءة عشان ما تدخلش أرقام غلط. اكتب الأصناف يدويًا، أو صوّر الفاتورة تاني (مستقيمة، بإضاءة كويسة، من غير ظل أو انعكاس) وارفعها من جديد.</div></div>` : ''}
-    ${ex.source === 'manual' || ex.unreliable ? '' : `<div class="card" style="margin-bottom:10px"><b>اتقرت ${ex.source === 'pdf-text' ? 'من نص الـ PDF' : 'بالـ OCR'}</b> — راجع كل الأصناف والأرقام قبل الحفظ.${ex.hasHeader === false ? ' <span class="text-bad">مفيش ترويسة جدول واضحة، فالقراءة تقريبية.</span>' : ''}${ex.items.filter(r => r.conf === 'ok').length === 0 ? ' <span class="text-bad">القراءة مش واضحة — جرّب صورة أوضح (مستقيمة وبإضاءة كويسة)، أو عدّل/أضف الأصناف يدويًا.</span>' : ''}</div>`}
+    ${needReview ? `<div class="card" style="margin-bottom:10px;border:2px solid #c0392b"><b class="text-bad">${flaggedN > 0 ? flaggedN + ' سطر محتاج منك' : 'الفاتورة محتاجة مراجعة'}.</b><div>${flaggedN > 0 ? 'السطور المعلّمة بالأحمر فيها رقم مش مقروء، فسبتها فاضية بدل ما أحط رقم من عندي — اكتب العدد والسعر بتاعها. باقي السطور متقراية ومظبوطة.' : 'مجموع البنود مش متطابق مع إجمالي الفاتورة، فإجمالي الفاتورة مش هيتحط لحد ما تراجع السطور.'}</div></div>` : ''}
+    ${ex.source === 'manual' ? '' : `<div class="card" style="margin-bottom:10px"><b>اتقرت ${ex.source === 'pdf-text' ? 'من نص الـ PDF' : 'بالـ OCR'}</b> — راجع كل الأصناف والأرقام قبل الحفظ.${ex.hasHeader === false ? ' <span class="text-bad">مفيش ترويسة جدول واضحة، فالقراءة تقريبية.</span>' : ''}${ex.items.filter(r => r.conf === 'ok').length === 0 ? ' <span class="text-bad">القراءة مش واضحة — جرّب صورة أوضح (مستقيمة وبإضاءة كويسة)، أو عدّل/أضف الأصناف يدويًا.</span>' : ''}</div>`}
     <form id="rv-form" class="form-grid">
       <label>المورد<input name="supplier" class="input" list="rv-suppliers" value="${U.esc(ex.supplier || '')}"></label>
       <label>رقم الفاتورة<input name="invoiceNo" class="input" value="${U.esc(ex.invoiceNo || '')}"></label>
@@ -1564,17 +1566,23 @@ async function openInvoiceReview(ex, fileInfo) {
     sum.innerHTML = `<div>إجمالي الأصناف: <b>${U.money(r2n(tot))}</b></div>
       <div>الصافي بعد الخصم والضريبة: <b>${U.money(net)}</b> — هيتسجل دين على العيادة في المصروفات</div>
       <div class="muted-sm">مفيش مصروف مدفوع هيتسجل دلوقتي. لما تسدد المورد، افتح المصروفات ودوس "تم الدفع" على الدين فيتحول لمصروف.</div>
-      ${ex.total != null && Math.abs(diff) > 0.5 ? `<div class="text-bad">إجمالي الفاتورة المقروء ${U.money(ex.total)} — فرق ${U.money(diff)} عن إجمالي الأصناف، راجع الأسطر</div>` : ''}`;
-    rows.forEach((r, i) => { const c = tb.querySelector(`[data-tot="${i}"]`); if (c) c.textContent = U.money(r2n((Number(r.qty) || 0) * (Number(r.unitPrice) || 0))); });
+      ${ex.total != null && Math.abs(diff) > 0.5 ? `<div class="text-bad">إجمالي الفاتورة المقروء ${U.money(ex.total)} — فرق ${U.money(diff)} عن إجمالي الأصناف، راجع الأسطر</div>` : ''}
+      ${ex.total == null ? `<div class="text-bad">إجمالي الفاتورة لسه محتاج تصحيحك: مفيش إجمالي متأكد لحد ما السطور تتظبط وتتطابق</div>` : ''}`;
+    rows.forEach((r, i) => {
+      const c = tb.querySelector(`[data-tot="${i}"]`);
+      if (!c) return;
+      const filled = Number(r.qty) > 0 && r.unitPrice != null && r.unitPrice !== '';
+      c.textContent = filled ? U.money(r2n(Number(r.qty) * Number(r.unitPrice))) : '—';
+    });
   };
   const render = () => {
-    tb.innerHTML = rows.map((r, i) => `<tr class="${r.conf === 'check' ? 'row-warn' : ''}">
+    tb.innerHTML = rows.map((r, i) => { const need = !(Number(r.qty) > 0 && r.unitPrice != null && r.unitPrice !== ''); return `<tr class="${need ? 'row-warn' : ''}" ${need ? 'title="السطر ده فيه رقم مش واضح — اكتبه بنفسك"' : ''}>
       <td><input class="input input-sm" data-f="name" data-i="${i}" list="rv-items" value="${U.esc(r.name)}"></td>
       <td><input class="input input-sm" type="number" step="any" min="0" data-f="qty" data-i="${i}" value="${r.qty ?? ''}" style="width:90px"></td>
       <td><input class="input input-sm" type="number" step="any" min="0" data-f="unitPrice" data-i="${i}" value="${r.unitPrice ?? ''}" style="width:110px"></td>
       <td data-tot="${i}"></td>
-      <td>${r.conf === 'check' ? '<span title="راجع السطر ده">⚠️</span>' : ''} <span class="tag" data-badge="${i}">${known.has(itemKey(r.name)) ? 'موجود' : 'جديد'}</span></td>
-      <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty-cell">مفيش أسطر</td></tr>';
+      <td>${!(Number(r.qty) > 0 && r.unitPrice != null && r.unitPrice !== '') ? '<span title="السطر ده فيه رقم مش واضح — اكتبه بنفسك">⚠️</span>' : ''} <span class="tag" data-badge="${i}">${known.has(itemKey(r.name)) ? 'موجود' : 'جديد'}</span></td>
+      <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td></tr>`; }).join('') || '<tr><td colspan="6" class="empty-cell">مفيش أسطر</td></tr>';
     tb.querySelectorAll('[data-f]').forEach(inp => inp.addEventListener('input', () => {
       const r = rows[+inp.dataset.i]; const f = inp.dataset.f; r[f] = f === 'name' ? inp.value : inp.value === '' ? '' : Number(inp.value);
       if (f === 'name') { const b = tb.querySelector(`[data-badge="${inp.dataset.i}"]`); if (b) b.textContent = known.has(itemKey(inp.value)) ? 'موجود' : 'جديد'; }
@@ -1591,7 +1599,8 @@ async function openInvoiceReview(ex, fileInfo) {
     const f = Object.fromEntries(new FormData(ov.querySelector('#rv-form')).entries());
     const good = rows.filter(r => String(r.name).trim() && Number(r.qty) > 0);
     if (!good.length) { U.toast('لازم صنف واحد على الأقل بعدد أكبر من صفر', 'error'); return; }
-    if (rows.some(r => String(r.name).trim() && !(Number(r.qty) > 0)) && !(await U.confirm('فيه أسطر بدون عدد هتتجاهل. متابعة؟'))) return;
+    const missingN = rows.filter(r => String(r.name).trim() && !(Number(r.qty) > 0)).length;
+    if (missingN && !(await U.confirm(`فيه ${missingN} سطر لسه من غير عدد (المعلّم بالأحمر). لو كمّلت هيتجاهلهم — ترجع تكتبهم؟`))) return;
     if (!f.date) { U.toast('اكتب تاريخ الفاتورة', 'error'); return; }
     if (f.invoiceNo.trim() && invoices.some(i => i.invoiceNo === f.invoiceNo.trim() && (i.supplier || '') === f.supplier.trim())
         && !(await U.confirm('فيه فاتورة بنفس رقم المورد ده متسجلة قبل كده. تحفظها برضه (هتتضاف الكميات تاني)؟'))) return;
