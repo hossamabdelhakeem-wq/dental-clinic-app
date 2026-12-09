@@ -1017,12 +1017,19 @@ function buildGridResult(gres) {
     }
     return n;
   };
+  /* الكمية عادة أصغر من السعر — بيفرق لما العمودين يدّوا نفس حاصل الضرب */
+  const medOf = (j) => {
+    const vals = gres.grid.map(r => { const cs = cvals(r, j); return cs.length ? cs[0].v : null; }).filter(v => v != null).sort((a, b) => a - b);
+    return vals.length ? vals[Math.floor(vals.length / 2)] : null;
+  };
+  const meds = {}; numCols.forEach(j => { meds[j] = medOf(j); });
   const roles = { name: nameCol };
   if (numCols.length >= 3) {
     let best = null;
     for (const a of numCols) for (const b of numCols) for (const c of numCols) {
       if (a === b || b === c || a === c) continue;
-      const sc = comboRows(a, b, c) + ((gres.colmap && gres.colmap.qty === a) ? 0.4 : 0) + ((gres.colmap && gres.colmap.price === b) ? 0.4 : 0) + ((gres.colmap && gres.colmap.total === c) ? 0.4 : 0);
+      const qtySmaller = meds[a] != null && meds[b] != null && meds[a] <= meds[b] ? 0.25 : 0;
+      const sc = comboRows(a, b, c) + qtySmaller + ((gres.colmap && gres.colmap.qty === a) ? 0.4 : 0) + ((gres.colmap && gres.colmap.price === b) ? 0.4 : 0) + ((gres.colmap && gres.colmap.total === c) ? 0.4 : 0);
       if (!best || sc > best.sc) best = { sc, a, b, c };
     }
     roles.qty = best.a; roles.price = best.b; roles.total = best.c;
@@ -1127,7 +1134,9 @@ function buildGridResult(gres) {
   const solidOf = (r, c) => {
     if (!c) return false;
     const has = (arr, v) => (arr || []).some(x => Math.abs(x.v - v) < 0.005);
-    const derivedTotal = !(r.T || []).length && Math.abs(c.t - r2n(c.q * c.p)) < 0.005;
+    /* إجمالي محسوب من عدد × سعر مقروءين مش تخمين — بنسمح بيه لو خانة الإجمالي نفسها
+       مقروءة غلط (مفيش فيها رقم يطابق حاصل الضرب) */
+    const derivedTotal = Math.abs(c.t - r2n(c.q * c.p)) < 0.005 && !has(r.T, c.t);
     return hasLetters(r.nm) && c.q > 0 && has(r.Q, c.q) && has(r.P, c.p) && (has(r.T, c.t) || derivedTotal) && Math.abs(c.q * c.p - c.t) <= tolOf(c.t);
   };
   /* لو التوفيق مع الإجمالي خلّى سطور كتير فاضية، نفضّل قراءة كل سطر لوحده (أقل عقوبة) */
