@@ -93,6 +93,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
           <tbody id="visit-items-tbody"></tbody>
         </table>
       </div>
+      <div id="err-prices" class="text-bad" style="display:none">اكتب سعر كل خدمة — لو مفيش سعر، اكتب ٠</div>
       <div id="err-items" class="text-bad" style="display:none">أضف خدمة بسعرها أو اكتب المبلغ المدفوع</div>
       <div id="warn-free" class="text-bad" style="display:none">زيارة بدون مقابل — هتتسجل من غير دخل</div>
 
@@ -133,17 +134,21 @@ Views.openNewVisitModal = function(patientId, opts={}) {
     const renderItems = () => {
       itemsTbody.innerHTML = lineItems.map((it,i) => `<tr>
         <td>${U.esc(it.serviceName)}${it.fromPrev && it.refPrice ? `<div class="muted-sm">سعر الزيارة السابقة (${U.fmtDate(it.prevDate)}): ${U.money(it.refPrice)}${Number(it.price) === 0 ? ` <button type="button" class="btn btn-sm" data-use-ref="${i}">احسبها بالسعر ده</button>` : ''}</div>` : ''}</td><td>${U.esc(it.tooth||'-')}</td>
-        <td><input type="number" class="input input-sm item-price" data-i="${i}" value="${it.price}"></td>
+        <td><input type="number" class="input input-sm item-price" data-i="${i}" value="${it.price}"${it.priceBlank ? ' style="border-color:var(--bad)"' : ''}></td>
         <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td>
       </tr>`).join('') || `<tr><td colspan="4" class="empty-cell">لم تُضَف خدمات بعد</td></tr>`;
       itemsTbody.querySelectorAll('.item-price').forEach(inp => inp.addEventListener('input', () => {
         const it = lineItems[Number(inp.dataset.i)];
-        it.price = Number(inp.value)||0;
+        const raw = String(inp.value).trim();
+        it.price = Number(raw)||0;
+        it.priceBlank = raw === '';                       // سعر فاضي ≠ صفر متسجل
+        inp.style.borderColor = it.priceBlank ? 'var(--bad)' : '';
+        if (!it.priceBlank) { const e = overlay.querySelector('#err-prices'); if (e) e.style.display = 'none'; }
         recalcTotals();
       }));
       itemsTbody.querySelectorAll('[data-use-ref]').forEach(b => b.addEventListener('click', () => {
         const it = lineItems[Number(b.dataset.useRef)];
-        it.price = Number(it.refPrice||0); it.edited = true; renderItems(); recalcTotals();
+        it.price = Number(it.refPrice||0); it.priceBlank = false; it.edited = true; renderItems(); recalcTotals();
       }));
       itemsTbody.querySelectorAll('[data-rm]').forEach(b => b.addEventListener('click', () => {
         lineItems.splice(Number(b.dataset.rm),1); renderItems(); recalcTotals();
@@ -212,7 +217,10 @@ Views.openNewVisitModal = function(patientId, opts={}) {
     const patientSel = overlay.querySelector('#visit-patient-select');
     if (patientSel && !patientSel.disabled) patientSel.addEventListener('change', () => { computePrev(); syncTypePrefill(); });
     const svcSelEl = overlay.querySelector('#svc-select'), svcPriceEl = overlay.querySelector('#svc-price'), svcNoteEl = overlay.querySelector('#svc-price-note');
+    let pickerTouched = false;   // اختيار المستخدم بنفسه (مش الاختيار التلقائي لخدمة المتابعة)
+    svcPriceEl.addEventListener('input', () => { if (String(svcPriceEl.value).trim() !== '') { const e = overlay.querySelector('#err-prices'); if (e) e.style.display = 'none'; } });
     svcSelEl.addEventListener('change', () => {
+      pickerTouched = true;
       const name = (svcSelEl.selectedOptions[0] || {}).dataset ? svcSelEl.selectedOptions[0].dataset.name : '';
       const hit = prevPriced.find(l => l.serviceName === name);
       if (hit) {
@@ -262,6 +270,9 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const dType = overlay.querySelector('#discount-type').value;
       const dVal = Number(overlay.querySelector('#discount-value').value)||0;
       const total = U.discountedTotal(subtotal, dType, dVal);
+      const priceInputs = [...overlay.querySelectorAll('.item-price')];
+      const blankPriceInputs = priceInputs.filter(inp => String(inp.value).trim() === '');
+      const pendingBlankPrice = !!(pickerTouched && pendingOpt && pendingOpt.value && pendingPrice && String(pendingPrice.value).trim() === '');
       const paidRaw = String(overlay.querySelector('#paid-now').value).trim();
       const paidEntered = paidRaw !== '';                       // فاضي ≠ صفر متسجل
       let paid = paidEntered ? Math.max(0, Number(paidRaw)||0) : 0;
@@ -275,16 +286,19 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const docMissing = !docSel.value;
       const dateMissing = !dateEl.value;
       const paidMissing = !paidEntered;                        // المدفوع لازم يتكتب — الصفر مقبول، الفراغ لأ
-      const itemsMissing = !hasPricedLine && paid === 0 && !freeAllowed;
+      const priceMissing = blankPriceInputs.length > 0 || pendingBlankPrice;   // كل خدمة لازم سعر مكتوب — الصفر مقبول، الفراغ لأ
+      const itemsMissing = !priceMissing && !hasPricedLine && paid === 0 && !freeAllowed;
       const methodMissing = paid > 0 && !methodEl.value;
       docHint.style.display = docMissing ? 'block' : 'none';
       setErr('#err-date', dateMissing);
       setErr('#err-paid', paidMissing);
+      setErr('#err-prices', priceMissing);
       setErr('#err-items', itemsMissing);
       setErr('#err-method', methodMissing);
       const missing = [];
       if (docMissing) missing.push(docSel);
       if (dateMissing) missing.push(dateEl);
+      if (priceMissing) missing.push(blankPriceInputs[0] || pendingPrice);
       if (paidMissing) missing.push(overlay.querySelector('#paid-now'));
       if (itemsMissing) missing.push(overlay.querySelector('#visit-items-tbody'));
       if (methodMissing) missing.push(methodEl);
