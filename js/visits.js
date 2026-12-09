@@ -106,6 +106,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
             <input type="number" id="paid-now" class="input" value="" placeholder="0" min="0" inputmode="decimal" style="flex:1">
             <button type="button" class="btn btn-sm" id="pay-full-btn" title="حط المدفوع = الإجمالي">دفع الكل</button>
           </span>
+          <small id="err-paid" class="text-bad" style="display:none">اكتب المبلغ المدفوع — لو مفيش، اكتب ٠</small>
         </label>
         <label>طريقة الدفع
           <select id="pay-method" class="input">
@@ -240,7 +241,10 @@ Views.openNewVisitModal = function(patientId, opts={}) {
     overlay.querySelector('#pay-method').addEventListener('change', (e) => { if (e.target.value) { const el = overlay.querySelector('#err-method'); if (el) el.style.display = 'none'; } });
     overlay.querySelector('#discount-type').addEventListener('change', recalcTotals);
     overlay.querySelector('#discount-value').addEventListener('input', recalcTotals);
-    overlay.querySelector('#paid-now').addEventListener('input', recalcTotals);
+    overlay.querySelector('#paid-now').addEventListener('input', () => {
+      if (String(overlay.querySelector('#paid-now').value).trim() !== '') { const el = overlay.querySelector('#err-paid'); if (el) el.style.display = 'none'; }
+      recalcTotals();
+    });
 
     overlay.querySelector('#save-visit-btn').addEventListener('click', async () => {
       const form = overlay.querySelector('#visit-form');
@@ -270,15 +274,18 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       /* كل محاولة حفظ بتعيد حساب القواعد، فالناقص بس هو اللي بيفضل معلم عليه */
       const docMissing = !docSel.value;
       const dateMissing = !dateEl.value;
+      const paidMissing = !paidEntered;                        // المدفوع لازم يتكتب — الصفر مقبول، الفراغ لأ
       const itemsMissing = !hasPricedLine && paid === 0 && !freeAllowed;
       const methodMissing = paid > 0 && !methodEl.value;
       docHint.style.display = docMissing ? 'block' : 'none';
       setErr('#err-date', dateMissing);
+      setErr('#err-paid', paidMissing);
       setErr('#err-items', itemsMissing);
       setErr('#err-method', methodMissing);
       const missing = [];
       if (docMissing) missing.push(docSel);
       if (dateMissing) missing.push(dateEl);
+      if (paidMissing) missing.push(overlay.querySelector('#paid-now'));
       if (itemsMissing) missing.push(overlay.querySelector('#visit-items-tbody'));
       if (methodMissing) missing.push(methodEl);
       if (missing.length) {
