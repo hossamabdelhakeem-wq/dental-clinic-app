@@ -1,0 +1,248 @@
+/* =========================================================
+   payments.js — المدفوعات
+   ========================================================= */
+
+Views.payments = async function(main) {
+  const payments = (await DB.all('payments')).sort((a,b) => b.date.localeCompare(a.date) || b.id-a.id);
+  const patients = Object.fromEntries((await DB.all('patients')).map(p => [p.id, p]));
+  main.innerHTML = `
+    <div class="page-header">
+      <h2>المدفوعات <span class="count-badge">${payments.length}</span></h2>
+      <div class="page-actions">
+        <button class="btn" id="btn-export-payments">تصدير Excel</button>
+        <button class="btn btn-primary" id="btn-new-payment">+ تسجيل دفعة</button>
+      </div>
+    </div>
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th>التاريخ</th><th>المريض</th><th>المبلغ</th><th>الطريقة</th><th>ملاحظات</th><th></th></tr></thead>
+      <tbody>${payments.map(p => `<tr>
+        <td>${U.fmtDate(p.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(p))}</div></td><td><a href="#patients/${p.patientId}">${U.esc((patients[p.patientId]||{}).fullName||'')}</a></td>
+        <td>${U.money(p.amount)}</td><td>${U.esc(p.method)}</td><td>${U.esc(p.notes||'')}</td><td style="white-space:nowrap"><button class="btn btn-sm" data-edit-pay="${p.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del-pay="${p.id}">حذف</button></td>
+      </tr>`).join('') || `<tr><td colspan="6" class="empty-cell">لا توجد مدفوعات</td></tr>`}</tbody>
+    </table></div>`;
+  main.querySelector('#btn-new-payment').addEventListener('click', () => Views.openAddPaymentModal(null, null, () => route()));
+  bindPaymentEdit(main);
+  main.querySelector('#btn-export-payments').addEventListener('click', () => {
+    U.exportToExcel([{ name: 'المدفوعات', rows: payments.map(p => ({
+      'التاريخ': U.fmtDate(p.date), 'المريض': (patients[p.patientId]||{}).fullName||'', 'المبلغ': p.amount, 'الطريقة': p.method, 'ملاحظات': p.notes||'', 'سجّلها': enteredByLabel(p)
+    })) }], 'المدفوعات.xlsx');
+  });
+};
+
+Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
+  Promise.all([DB.all('patients'), DB.all('paymentMethods')]).then(async ([patients, methods]) => {
+    let visits = visitId ? [await DB.get('visits', visitId)] : (patientId ? await DB.byIndex('visits', 'patientId', patientId) : []);
+    const overlay = U.openModal('تسجيل دفعة', `
+      <form id="payment-form" class="form-grid">
+        <label class="span-2">المريض *
+          <select name="patientId" required class="input" id="pay-patient-select" ${patientId?'disabled':''}>
+            <option value="">اختر مريض...</option>
+            ${patients.filter(p=>!p.isDeleted).map(p => `<option value="${p.id}" ${patientId===p.id?'selected':''}>${U.esc(p.fullName)} (${U.esc(p.fileNumber)})</option>`).join('')}
+          </select>
+          ${patientId?`<input type="hidden" name="patientId" value="${patientId}">`:''}
+        </label>
+        <label class="span-2">الزيارة *
+          <select name="visitId" class="input" id="pay-visit-select" required>
+            <option value="">اختر الزيارة اللي الدفعة بتخصها...</option>
+            ${visits.map(v => `<option value="${v.id}" ${visitId===v.id?'selected':''}>${U.fmtDate(v.date)} — متبقي ${U.money(v.remaining)}</option>`).join('')}
+          </select>
+          <small id="err-visit" class="text-bad" style="display:none">الدفعة لازم تتربط بزيارتها — لو المريض لسه ما استفادش، سجّل الزيارة الأول</small>
+        </label>
+        <label>التاريخ *<input type="date" name="date" id="pay-date" class="input" required value="${U.todayISO()}"></label>
+        <label>المبلغ *
+          <input type="number" name="amount" class="input" id="pay-amount" min="0" inputmode="decimal" placeholder="اكتب المبلغ" aria-required="true">
+          <small id="err-amount" class="text-bad" style="display:none">اكتب مبلغ الدفعة (لو المبلغ صفر اكتب ٠)</small>
+        </label>
+        <label>طريقة الدفع
+          <select name="method" class="input">${methods.map(m => `<option>${U.esc(m.name)}</option>`).join('')}</select>
+        </label>
+        <label class="span-2">ملاحظات<input name="notes" class="input"></label>
+      </form>`, `
+      <button class="btn btn-secondary" data-close>إلغاء</button>
+      <button class="btn btn-primary" id="save-payment-btn">حفظ الدفعة</button>
+    `);
+    if (!patientId) {
+      overlay.querySelector('#pay-patient-select').addEventListener('change', async (e) => {
+        const pid = Number(e.target.value);
+        const pvisits = pid ? await DB.byIndex('visits','patientId',pid) : [];
+        overlay.querySelector('#pay-visit-select').innerHTML = `<option value="">اختر الزيارة اللي الدفعة بتخصها...</option>` +
+          pvisits.map(v => `<option value="${v.id}">${U.fmtDate(v.date)} — متبقي ${U.money(v.remaining)}</option>`).join('');
+        updatePayGate();
+      });
+    }
+    /* البوابة: الزيارة + المبلغ + تاريخ الاستلام — الحفظ مقفول لحد ما التلاتة يتكتبوا */
+    const payMissing = () => {
+      const miss = [];
+      if (!overlay.querySelector('#pay-visit-select').value) miss.push('الزيارة');
+      if (String(overlay.querySelector('#pay-amount').value).trim() === '') miss.push('المبلغ');
+      else if (!(Number(overlay.querySelector('#pay-amount').value) > 0)) miss.push('المبلغ لازم أكبر من صفر');
+      if (!overlay.querySelector('#pay-date').value) miss.push('تاريخ الاستلام');
+      return miss;
+    };
+    const updatePayGate = () => U.gate(overlay, '#save-payment-btn', payMissing);
+    overlay.querySelector('#pay-visit-select').addEventListener('change', () => {
+      const el = overlay.querySelector('#err-visit'); if (el) el.style.display = 'none';
+      updatePayGate();
+    });
+    updatePayGate();
+    overlay.querySelector('#pay-date').addEventListener('input', updatePayGate);
+    overlay.querySelector('#pay-date').addEventListener('change', updatePayGate);
+    overlay.querySelector('#pay-amount').addEventListener('input', () => {
+      if (String(overlay.querySelector('#pay-amount').value).trim() !== '') { const e = overlay.querySelector('#err-amount'); if (e) e.style.display = 'none'; }
+      updatePayGate();
+    });
+    overlay.querySelector('#save-payment-btn').addEventListener('click', async () => {
+      const form = overlay.querySelector('#payment-form');
+      if (!form.reportValidity()) return;
+      const amountEl = overlay.querySelector('#pay-amount');
+      const amountRaw = String(amountEl.value).trim();
+      const setAmountErr = (on) => { const e = overlay.querySelector('#err-amount'); if (e) e.style.display = on ? 'block' : 'none'; };
+      if (amountRaw === '') { setAmountErr(true); amountEl.scrollIntoView({ block: 'center' }); amountEl.focus({ preventScroll: true }); return; }
+      setAmountErr(false);
+      if (!(Number(amountRaw) > 0)) { U.toast('المبلغ لازم يكون أكبر من صفر', 'error'); amountEl.scrollIntoView({ block: 'center' }); amountEl.focus({ preventScroll: true }); return; }
+      if (!String(overlay.querySelector('#pay-date').value).trim()) { U.toast('اكتب تاريخ استلام الدفعة', 'error'); return; }
+      const data = Object.fromEntries(new FormData(form).entries());
+      const amount = Number(data.amount);
+      const visitEl = overlay.querySelector('#pay-visit-select');
+      if (!data.visitId) {
+        const el = overlay.querySelector('#err-visit'); if (el) el.style.display = 'block';
+        visitEl.scrollIntoView({ block: 'center' }); visitEl.focus({ preventScroll: true });
+        return;
+      }
+      const linkedVisit = await DB.get('visits', Number(data.visitId));
+      if (amount > linkedVisit.remaining) {
+        const ok = await U.confirm(`المبلغ (${U.money(amount)}) أكبر من المتبقي على هذه الزيارة (${U.money(linkedVisit.remaining)}). هل تريد المتابعة وتسجيله كدفعة زائدة؟`);
+        if (!ok) return;
+      }
+      /* الدفعة بتتسجل بتاريخ الاستلام — مش بتاريخ بداية الحالة */
+      await DB.add('payments', {
+        patientId: Number(data.patientId), visitId: Number(data.visitId),
+        date: data.date, amount, method: data.method, notes: data.notes||'', createdAt: new Date().toISOString(), ...entryStamp(),
+      });
+      {
+        const newPaid = Number(linkedVisit.paid) + amount;
+        await DB.put('visits', { ...linkedVisit, paid: newPaid, remaining: Math.max(0, linkedVisit.total - newPaid), ...editStamp() });
+      }
+      U.toast('تم تسجيل الدفعة'); overlay.remove();
+      if (onSaved) onSaved();
+    });
+  });
+};
+
+
+/* تعديل دفعة: بيحدّث نفس السجل (مش بيضيف دفعة جديدة) وبيعدّل مدفوع/متبقي الزيارة بالفرق */
+Views.openEditPaymentModal = async function(paymentId, onSaved) {
+  const [p, methods] = await Promise.all([DB.get('payments', paymentId), DB.all('paymentMethods')]);
+  if (!p) return;
+  const names = methods.map(m => m.name); if (p.method && !names.includes(p.method)) names.unshift(p.method);
+  const overlay = U.openModal('تعديل الدفعة', `
+    <form id="payment-edit-form" class="form-grid">
+      <label>المبلغ *<input required type="number" name="amount" class="input" min="1" value="${p.amount}"></label>
+      <label>تاريخ الدفع *<input required type="date" name="date" class="input" value="${p.date}"></label>
+      <label>طريقة الدفع<select name="method" class="input">${names.map(n => `<option ${n === p.method ? 'selected' : ''}>${U.esc(n)}</option>`).join('')}</select></label>
+      <label>ملاحظات<input name="notes" class="input" value="${U.esc(p.notes || '')}"></label>
+    </form>`, '<button class="btn btn-secondary" data-close>إلغاء</button><button class="btn btn-primary" id="save-pay-edit">حفظ التعديل</button>');
+  overlay.querySelector('#save-pay-edit').addEventListener('click', async () => {
+    const f = overlay.querySelector('#payment-edit-form');
+    if (!f.reportValidity()) return;
+    const d = Object.fromEntries(new FormData(f).entries());
+    const amount = Number(d.amount);
+    if (!(amount > 0) || !d.date) { U.toast('المبلغ والتاريخ مطلوبين', 'error'); return; }
+    const v = p.visitId ? await DB.get('visits', p.visitId) : null;
+    const delta = amount - Number(p.amount);
+    if (v && v.importedFrom !== 'legacy-sheet' && Number(v.paid) + delta > Number(v.total)
+        && !(await U.confirm(`إجمالي المدفوع على الزيارة هيبقى أكبر من تكلفتها (${U.money(v.total)}). متابعة؟`))) return;
+    await DB.put('payments', { ...p, amount, date: d.date, method: d.method, notes: d.notes || '', ...editStamp() });
+    if (v && delta !== 0) {
+      const paid = Number(v.paid) + delta;
+      const remaining = v.importedFrom === 'legacy-sheet' ? Number(v.remaining) - delta : Math.max(0, Number(v.total) - paid);
+      await DB.put('visits', { ...v, paid, remaining, ...editStamp() });
+    }
+    U.toast('تم تعديل الدفعة'); overlay.remove();
+    if (onSaved) onSaved();
+  });
+};
+const bindPaymentEdit = (root) => {
+  root.querySelectorAll('[data-edit-pay]').forEach(b => b.addEventListener('click', () => Views.openEditPaymentModal(Number(b.dataset.editPay), () => route())));
+  root.querySelectorAll('[data-del-pay]').forEach(b => b.addEventListener('click', () => Views.deletePayment(Number(b.dataset.delPay), () => route())));
+};
+Views.deletePayment = async function(paymentId, onDone) {
+  if (!canDo('delete')) { U.toast('ليس لديك صلاحية الحذف', 'error'); return; }
+  const p = await DB.get('payments', paymentId); if (!p) return;
+  if (!(await U.confirm(`حذف دفعة ${U.money(p.amount)} بتاريخ ${U.fmtDate(p.date)} نهائيًا؟ المتبقي على الزيارة هيزيد بنفس المبلغ.`))) return;
+  const v = p.visitId ? await DB.get('visits', p.visitId) : null;
+  await DB.delete('payments', paymentId);
+  if (v) {
+    const paid = Number(v.paid) - Number(p.amount);
+    const remaining = v.importedFrom === 'legacy-sheet' ? Number(v.remaining) + Number(p.amount) : Math.max(0, Number(v.total) - paid);
+    await DB.put('visits', { ...v, paid, remaining, ...editStamp() });
+  }
+  U.toast('تم حذف الدفعة'); if (onDone) onDone();
+};
+
+/* شاشة المديونيات: المرضى اللي عليهم مبالغ، الأكبر أولًا، مع دفع سريع وواتساب */
+Views.debts = async function(main) {
+  const [patients, visits, payments] = await Promise.all([DB.all('patients'), DB.all('visits'), DB.all('payments')]);
+  const clinic = (APP_STATE.clinicInfo && APP_STATE.clinicInfo.name) || 'العيادة';
+  const rows = [];
+  patients.filter(p => !p.isDeleted).forEach(p => {
+    const vs = visits.filter(v => v.patientId === p.id && !v.isDeleted);
+    const owed = vs.reduce((s, v) => s + Number(v.remaining || 0), 0);
+    if (owed > 0.5) rows.push({ p, owed, lastPay: payments.filter(x => x.patientId === p.id).map(x => x.date).sort().pop() || '', lastVisit: vs.map(v => v.date).sort().pop() || '' });
+  });
+  rows.sort((a, b) => b.owed - a.owed);
+  const total = rows.reduce((s, r) => s + r.owed, 0);
+  main.innerHTML = `
+    <div class="page-header"><h2>المديونيات <span class="count-badge">${rows.length}</span></h2>
+      <div class="page-actions">${rows.length && canDo('delete') ? '<button class="btn btn-danger" id="btn-writeoff-all">تصفير كل المديونيات</button>' : ''}<button class="btn" id="btn-export-debts">تصدير Excel</button></div></div>
+    <div class="summary-cards">
+      <div class="stat-card"><div class="stat-label">إجمالي المستحق على المرضى</div><div class="stat-value stat-bad">${U.money(total)}</div></div>
+      <div class="stat-card"><div class="stat-label">عدد المرضى المدينين</div><div class="stat-value">${rows.length}</div></div>
+    </div>
+    <div class="card"><div class="table-wrap"><table class="table">
+      <thead><tr><th>رقم الملف</th><th>المريض</th><th>الموبايل</th><th>المتبقي</th><th>آخر دفعة</th><th>آخر زيارة</th><th></th></tr></thead>
+      <tbody>${rows.map(r => `<tr>
+        <td>${U.esc(r.p.fileNumber)}</td><td><a href="#patients/${r.p.id}">${U.esc(r.p.fullName)}</a></td><td>${U.esc(r.p.phone || '')}</td>
+        <td class="text-bad">${U.money(r.owed)}</td><td>${r.lastPay ? U.fmtDate(r.lastPay) : ''}</td><td>${r.lastVisit ? U.fmtDate(r.lastVisit) : ''}</td>
+        <td style="white-space:nowrap"><button class="btn btn-sm btn-primary" data-pay-debt="${r.p.id}">تسجيل دفعة</button>
+          ${canDo('delete') ? `<button class="btn btn-sm btn-danger" data-wo="${r.p.id}">إعفاء</button>` : ''}
+          ${r.p.phone ? `<button class="btn btn-sm" data-wa="${U.esc(U.waLink(r.p.phone, `السلام عليكم ${r.p.fullName}، تذكير بمبلغ مستحق لحضرتك في ${clinic} قدره ${U.money(r.owed)}. نرجو التواصل لتسوية المبلغ. شكرًا لحضرتك.`))}">واتساب</button>` : ''}</td>
+      </tr>`).join('') || '<tr><td colspan="7" class="empty-cell">لا توجد مديونيات 🎉</td></tr>'}</tbody></table></div></div>`;
+  main.querySelectorAll('[data-pay-debt]').forEach(b => b.addEventListener('click', () => Views.openAddPaymentModal(Number(b.dataset.payDebt), null, () => route())));
+  main.querySelectorAll('[data-wa]').forEach(b => b.addEventListener('click', () => window.open(b.dataset.wa, '_blank')));
+  main.querySelectorAll('[data-wo]').forEach(b => b.addEventListener('click', async () => {
+    const r = rows.find(x => x.p.id === Number(b.dataset.wo));
+    if (!(await U.confirm(`إعفاء ${r.p.fullName} من ${U.money(r.owed)}؟ الدين هيتلغي من غير ما يتسجل إيراد، والإيراد المسجّل ما بيتغيّرش. تقدر تتراجع من صفحة كل زيارة.`))) return;
+    await applyWriteOff(planWriteOff(r.p.id, visits)); U.toast('تم الإعفاء'); route();
+  }));
+  const woAll = main.querySelector('#btn-writeoff-all');
+  if (woAll) woAll.addEventListener('click', async () => {
+    if (!(await U.confirm(`هيتم إعفاء ${rows.length} مريض من إجمالي ${U.money(total)} وتصفير مديونياتهم. الدين هيتلغي من غير ما يتسجل إيراد، والإيراد المسجّل ما بيتغيّرش، وتقدر تتراجع من صفحة كل زيارة. متأكد؟`))) return;
+    for (const r of rows) await applyWriteOff(planWriteOff(r.p.id, visits));
+    U.toast('تم تصفير المديونيات'); route();
+  });
+  main.querySelector('#btn-export-debts').addEventListener('click', () => U.exportToExcel([{ name: 'المديونيات', rows: rows.map(r => ({
+    'رقم الملف': r.p.fileNumber, 'المريض': r.p.fullName, 'الموبايل': r.p.phone || '', 'المتبقي': r.owed, 'آخر دفعة': r.lastPay ? U.fmtDate(r.lastPay) : '', 'آخر زيارة': r.lastVisit ? U.fmtDate(r.lastVisit) : '' })) }], 'المديونيات.xlsx'));
+};
+
+
+/* إعفاء من المديونية: بيلغي الدين من غير إيراد (الإيراد بيتحسب من الدفعات بس).
+   بينقّص إجمالي الزيارة والمتبقي بنفس المبلغ (من الأقدم)، وبيسجّل المبلغ في writtenOff عشان يتراجع عنه. */
+function planWriteOff(patientId, visits) {
+  const vs = visits.filter(v => v.patientId === patientId && !v.isDeleted);
+  let left = vs.reduce((s, v) => s + Number(v.remaining || 0), 0);
+  const plan = [];
+  if (left <= 0.5) return plan;
+  vs.filter(v => Number(v.remaining) > 0).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id).forEach(v => {
+    if (left <= 0.0001) return;
+    const take = Math.round(Math.min(Number(v.remaining), left) * 100) / 100;
+    plan.push({ v, take }); left -= take;
+  });
+  return plan;
+}
+async function applyWriteOff(plan) {
+  const today = U.todayISO();
+  for (const { v, take } of plan) {
+    await DB.put('visits', { ...v, total: Math.max(0, Number(v.total) - take), remaining: Math.round((Number(v.remaining) - take) * 100) / 100, writtenOff: Math.round((Number(v.writtenOff || 0) + take) * 100) / 100, writtenOffAt: today, ...editStamp() });
+  }
+}
