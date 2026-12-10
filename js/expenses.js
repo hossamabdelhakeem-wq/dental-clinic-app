@@ -32,7 +32,7 @@ Views.expenses = async function(main) {
       <div class="table-wrap"><table class="table">
         <thead><tr><th>تاريخ التسجيل</th><th>الجهة/النوع</th><th>البيان</th><th>المبلغ</th><th></th></tr></thead>
         <tbody>${debts.map(e => `<tr class="row-click" data-edit="${e.id}">
-          <td>${U.fmtDate(e.date)}</td><td>${U.esc((cats[e.categoryId]||{}).name||'')}</td>
+          <td>${U.fmtDate(e.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(e))}</div></td><td>${U.esc((cats[e.categoryId]||{}).name||'')}</td>
           <td>${U.esc(e.description||'')}</td><td class="text-bad">${U.money(e.amount)}</td>
           <td><button class="btn btn-sm btn-primary" data-pay="${e.id}">تم الدفع</button></td>
         </tr>`).join('')}</tbody>
@@ -45,7 +45,7 @@ Views.expenses = async function(main) {
       <div class="table-wrap"><table class="table">
         <thead><tr><th>التاريخ</th><th>النوع</th><th>البيان</th><th>المبلغ</th><th>طريقة الدفع</th><th>الحالة</th></tr></thead>
         <tbody>${expenses.map(e => `<tr class="row-click" data-edit="${e.id}">
-          <td>${U.fmtDate(isExpensePaid(e) ? (e.paidDate||e.date) : e.date)}</td><td>${U.esc((cats[e.categoryId]||{}).name||'')}</td>
+          <td>${U.fmtDate(isExpensePaid(e) ? (e.paidDate||e.date) : e.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(e))}</div></td><td>${U.esc((cats[e.categoryId]||{}).name||'')}</td>
           <td>${U.esc(e.description||'')}</td><td>${U.money(e.amount)}</td><td>${U.esc(e.method||'')}</td>
           <td>${isExpensePaid(e) ? '<span class="status-pill" style="background:#2f8f5b22;color:#2f8f5b">مدفوع</span>' : '<span class="status-pill" style="background:#c0392b22;color:#c0392b">دين</span>'}</td>
         </tr>`).join('') || `<tr><td colspan="6" class="empty-cell">لا توجد مصروفات</td></tr>`}</tbody>
@@ -58,7 +58,7 @@ Views.expenses = async function(main) {
   main.querySelector('#btn-export-expenses').addEventListener('click', () => {
     U.exportToExcel([{ name: 'المصروفات', rows: expenses.map(e => ({
       'التاريخ': U.fmtDate(isExpensePaid(e) ? (e.paidDate||e.date) : e.date), 'النوع': (cats[e.categoryId]||{}).name||'', 'البيان': e.description||'',
-      'المبلغ': e.amount, 'طريقة الدفع': e.method||'', 'الحالة': isExpensePaid(e) ? 'مدفوع' : 'دين مستحق'
+      'المبلغ': e.amount, 'طريقة الدفع': e.method||'', 'الحالة': isExpensePaid(e) ? 'مدفوع' : 'دين مستحق', 'سجّلها': enteredByLabel(e)
     })) }], 'المصروفات.xlsx');
   });
 };
@@ -97,7 +97,7 @@ Views.openNewExpenseModal = function(onSaved) {
       await DB.add('expenses', {
         date: data.date, categoryId: Number(data.categoryId), description: data.description||'', amount: Number(data.amount),
         method: isDebt ? '' : data.method, notes: data.notes||'',
-        isPaid: !isDebt, paidDate: isDebt ? null : data.date,
+        isPaid: !isDebt, paidDate: isDebt ? null : data.date, ...entryStamp(),
       });
       U.toast(isDebt ? 'تم تسجيل الدين — هيفضل يظهر لحد ما تدوس "تم الدفع"' : 'تم إضافة المصروف');
       overlay.remove();
@@ -122,7 +122,7 @@ function openMarkExpensePaidModal(expenseId, onSaved) {
     `);
     overlay.querySelector('#confirm-pay-btn').addEventListener('click', async () => {
       const data = Object.fromEntries(new FormData(overlay.querySelector('#pay-expense-form')).entries());
-      await DB.put('expenses', { ...expense, isPaid: true, paidDate: data.paidDate, method: data.method });
+      await DB.put('expenses', { ...expense, isPaid: true, paidDate: data.paidDate, method: data.method, ...editStamp() });
       if (expense.invoiceId && typeof syncInvoicePaymentState === 'function') await syncInvoicePaymentState(expense.invoiceId);
       U.toast('تم تسجيل السداد — بقى مصروف دائم في السجل');
       overlay.remove();
@@ -171,6 +171,7 @@ function openEditExpenseModal(expenseId, onSaved) {
         method: isDebt ? '' : data.method, notes: data.notes||'',
         isPaid: !isDebt,
         paidDate: isDebt ? null : (expense.paidDate || data.date),
+        ...editStamp(),
       });
       if (expense.invoiceId && typeof syncInvoicePaymentState === 'function') await syncInvoicePaymentState(expense.invoiceId);
       U.toast('تم حفظ التعديلات');
