@@ -112,14 +112,36 @@ function showLoginScreen() {
     let selected = AUTH.users.length === 1 ? AUTH.users[0] : null;
     let pin = '';
     let mode = 'pin';
+    let painted = false;      /* الدخلة بتتعمل مرة واحدة بس لكل فتحة شاشة */
+    let lastStep = null;
+    /* أي لمسة أو أي زرار بيلغي الدخلة وبيخلي الشاشة على وضعها النهائي فورًا */
+    const skipIntro = () => {
+      el.classList.add('login-fast');
+      el.removeEventListener('pointerdown', skipIntro);
+      el.removeEventListener('keydown', skipIntro);
+    };
+    el.addEventListener('pointerdown', skipIntro, { passive: true });
+    el.addEventListener('keydown', skipIntro);
     const clinic = (typeof APP_STATE !== 'undefined' && APP_STATE.clinicInfo && APP_STATE.clinicInfo.name) || '';
     const msg = (t) => { const m = el.querySelector('#login-msg'); if (m) m.textContent = t || ''; };
 
     function finish(user) {
       AUTH.user = user; AUTH.fails = 0;
-      el.style.display = 'none'; el.innerHTML = '';
       document.removeEventListener('keydown', onKey);
+      el.removeEventListener('pointerdown', skipIntro);
+      el.removeEventListener('keydown', skipIntro);
+      el.classList.remove('login-enter', 'login-fast');
+      /* التطبيق بيترسم ورا الشاشة على طول، والشاشة بتنسحب في ربع ثانية */
+      el.classList.add('login-exit');
+      const shell = document.getElementById('app-shell');
+      if (shell) shell.classList.add('app-in');
       resolve();
+      setTimeout(() => {
+        if (!el.classList.contains('login-exit')) return;
+        el.style.display = 'none'; el.innerHTML = '';
+        el.classList.remove('login-exit');
+        if (shell) shell.classList.remove('app-in');
+      }, 240);
     }
     async function submitPin() {
       if (Date.now() < AUTH.lockUntil) { pin = ''; paint(); msg('استنى ' + Math.ceil((AUTH.lockUntil - Date.now()) / 1000) + ' ثانية وجرّب تاني'); return; }
@@ -135,7 +157,20 @@ function showLoginScreen() {
       else if (e.key === 'Backspace') { pin = pin.slice(0, -1); paint(); }
     }
     function paint() {
-      const head = `<img src="assets/icon-navy-128.png" class="login-logo" alt=""><h2>${U.esc(clinic)}</h2>`;
+      const stepKey = mode + '|' + (selected ? selected.syncId : '');
+      const stepChanged = lastStep !== null && stepKey !== lastStep;
+      lastStep = stepKey;
+      el.classList.toggle('login-enter', !painted);
+      painted = true;
+      render();
+      const box = el.querySelector('.login-box');
+      if (box && stepChanged) box.classList.add('step-in');
+    }
+    function render() {
+      const head = `<div class="login-head">
+        <img src="assets/mark-navy.png" class="login-mark" alt="">
+        <img src="assets/wordmark-navy.png" class="login-word" alt="د. حسام عبدالحكيم — طب وتجميل الأسنان">
+      </div><h2>${U.esc(clinic)}</h2>`;
       if (mode === 'recovery') {
         el.innerHTML = `<div class="login-box">${head}
           <p>اكتب كود الطوارئ واختار المدير وحط رقم سري جديد</p>
@@ -167,7 +202,7 @@ function showLoginScreen() {
       if (!selected) {
         el.innerHTML = `<div class="login-box">${head}<p>اختار اسمك</p>
           <div class="login-users">${AUTH.users.map(u => `<button class="btn login-user" data-uid="${u.syncId}">${U.esc(u.name)}</button>`).join('')}</div>
-          <a class="login-link" id="login-forgot">نسيت الرقم السري؟</a></div>`;
+          <div class="login-links"><a class="login-link" id="login-forgot">نسيت الرقم السري؟</a></div></div>`;
         el.querySelectorAll('.login-user').forEach(b => b.addEventListener('click', () => { selected = AUTH.users.find(u => u.syncId === b.dataset.uid); pin = ''; paint(); }));
       } else {
         const keys = ['1','2','3','4','5','6','7','8','9','back','0','x'];
@@ -175,7 +210,7 @@ function showLoginScreen() {
           <div class="pin-dots">${[0,1,2,3].map(i => `<span class="${i < pin.length ? 'on' : ''}"></span>`).join('')}</div>
           <div class="pin-pad">${keys.map(k => k === 'x' ? '<span></span>' : `<button class="pin-key" data-k="${k}">${k === 'back' ? '⌫' : k}</button>`).join('')}</div>
           <div class="login-msg" id="login-msg"></div>
-          ${AUTH.users.length > 1 ? '<a class="login-link" id="login-back">تغيير المستخدم</a> · ' : ''}<a class="login-link" id="login-forgot">نسيت الرقم السري؟</a></div>`;
+          <div class="login-links">${AUTH.users.length > 1 ? '<a class="login-link" id="login-back">تغيير المستخدم</a>' : ''}<a class="login-link" id="login-forgot">نسيت الرقم السري؟</a></div></div>`;
         el.querySelectorAll('.pin-key').forEach(b => b.addEventListener('click', () => {
           if (b.dataset.k === 'back') { pin = pin.slice(0, -1); paint(); } else pushDigit(b.dataset.k);
         }));
