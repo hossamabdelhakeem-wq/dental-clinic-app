@@ -48,7 +48,7 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
           </select>
           <small id="err-visit" class="text-bad" style="display:none">الدفعة لازم تتربط بزيارتها — لو المريض لسه ما استفادش، سجّل الزيارة الأول</small>
         </label>
-        <label>التاريخ<input type="date" name="date" class="input" value="${U.todayISO()}"></label>
+        <label>التاريخ *<input type="date" name="date" id="pay-date" class="input" required value="${U.todayISO()}"></label>
         <label>المبلغ *
           <input type="number" name="amount" class="input" id="pay-amount" min="0" inputmode="decimal" placeholder="اكتب المبلغ" aria-required="true">
           <small id="err-amount" class="text-bad" style="display:none">اكتب مبلغ الدفعة (لو المبلغ صفر اكتب ٠)</small>
@@ -70,17 +70,26 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
         updatePayGate();
       });
     }
-    const updatePayGate = () => {
-      const btn = overlay.querySelector('#save-payment-btn');
-      if (btn) btn.disabled = !overlay.querySelector('#pay-visit-select').value;
+    /* البوابة: الزيارة + المبلغ + تاريخ الاستلام — الحفظ مقفول لحد ما التلاتة يتكتبوا */
+    const payMissing = () => {
+      const miss = [];
+      if (!overlay.querySelector('#pay-visit-select').value) miss.push('الزيارة');
+      if (String(overlay.querySelector('#pay-amount').value).trim() === '') miss.push('المبلغ');
+      else if (!(Number(overlay.querySelector('#pay-amount').value) > 0)) miss.push('المبلغ لازم أكبر من صفر');
+      if (!overlay.querySelector('#pay-date').value) miss.push('تاريخ الاستلام');
+      return miss;
     };
+    const updatePayGate = () => U.gate(overlay, '#save-payment-btn', payMissing);
     overlay.querySelector('#pay-visit-select').addEventListener('change', () => {
       const el = overlay.querySelector('#err-visit'); if (el) el.style.display = 'none';
       updatePayGate();
     });
     updatePayGate();
+    overlay.querySelector('#pay-date').addEventListener('input', updatePayGate);
+    overlay.querySelector('#pay-date').addEventListener('change', updatePayGate);
     overlay.querySelector('#pay-amount').addEventListener('input', () => {
       if (String(overlay.querySelector('#pay-amount').value).trim() !== '') { const e = overlay.querySelector('#err-amount'); if (e) e.style.display = 'none'; }
+      updatePayGate();
     });
     overlay.querySelector('#save-payment-btn').addEventListener('click', async () => {
       const form = overlay.querySelector('#payment-form');
@@ -90,6 +99,8 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
       const setAmountErr = (on) => { const e = overlay.querySelector('#err-amount'); if (e) e.style.display = on ? 'block' : 'none'; };
       if (amountRaw === '') { setAmountErr(true); amountEl.scrollIntoView({ block: 'center' }); amountEl.focus({ preventScroll: true }); return; }
       setAmountErr(false);
+      if (!(Number(amountRaw) > 0)) { U.toast('المبلغ لازم يكون أكبر من صفر', 'error'); amountEl.scrollIntoView({ block: 'center' }); amountEl.focus({ preventScroll: true }); return; }
+      if (!String(overlay.querySelector('#pay-date').value).trim()) { U.toast('اكتب تاريخ استلام الدفعة', 'error'); return; }
       const data = Object.fromEntries(new FormData(form).entries());
       const amount = Number(data.amount);
       const visitEl = overlay.querySelector('#pay-visit-select');
@@ -127,7 +138,7 @@ Views.openEditPaymentModal = async function(paymentId, onSaved) {
   const overlay = U.openModal('تعديل الدفعة', `
     <form id="payment-edit-form" class="form-grid">
       <label>المبلغ *<input required type="number" name="amount" class="input" min="1" value="${p.amount}"></label>
-      <label>تاريخ الدفع<input type="date" name="date" class="input" value="${p.date}"></label>
+      <label>تاريخ الدفع *<input required type="date" name="date" class="input" value="${p.date}"></label>
       <label>طريقة الدفع<select name="method" class="input">${names.map(n => `<option ${n === p.method ? 'selected' : ''}>${U.esc(n)}</option>`).join('')}</select></label>
       <label>ملاحظات<input name="notes" class="input" value="${U.esc(p.notes || '')}"></label>
     </form>`, '<button class="btn btn-secondary" data-close>إلغاء</button><button class="btn btn-primary" id="save-pay-edit">حفظ التعديل</button>');
