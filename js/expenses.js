@@ -34,7 +34,7 @@ Views.expenses = async function(main) {
         <tbody>${debts.map(e => `<tr class="row-click" data-edit="${e.id}">
           <td>${U.fmtDate(e.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(e))}</div></td><td>${U.esc((cats[e.categoryId]||{}).name||'')}</td>
           <td>${U.esc(e.description||'')}</td><td class="text-bad">${U.money(e.amount)}</td>
-          <td><button class="btn btn-sm btn-primary" data-pay="${e.id}">تم الدفع</button></td>
+          <td><button class="btn btn-sm btn-primary" data-pay="${e.id}">تم السداد</button></td>
         </tr>`).join('')}</tbody>
       </table></div>
     </div>` : ''}
@@ -67,12 +67,12 @@ Views.openNewExpenseModal = function(onSaved) {
   Promise.all([DB.all('expenseCategories'), DB.all('paymentMethods')]).then(([cats, methods]) => {
     const overlay = U.openModal('إضافة مصروف', `
       <form id="expense-form" class="form-grid">
-        <label>التاريخ<input type="date" name="date" class="input" value="${U.todayISO()}"></label>
-        <label>نوع المصروف
-          <select name="categoryId" class="input">${cats.map(c => `<option value="${c.id}">${U.esc(c.name)}</option>`).join('')}</select>
+        <label>التاريخ *<input type="date" name="date" id="exp-date" class="input" required value="${U.todayISO()}"></label>
+        <label>نوع المصروف *
+          <select name="categoryId" id="exp-category" class="input"><option value="">اختر نوع المصروف...</option>${cats.map(c => `<option value="${c.id}">${U.esc(c.name)}</option>`).join('')}</select>
         </label>
         <label class="span-2">البيان<input name="description" class="input" placeholder="مثال: معمل الأسنان، مستلزمات طبية..."></label>
-        <label>المبلغ *<input required type="number" name="amount" class="input" min="0"></label>
+        <label>المبلغ *<input required type="number" name="amount" id="exp-amount" class="input" min="0"></label>
         <label id="method-field-wrap">طريقة الدفع
           <select name="method" class="input">${methods.map(m => `<option>${U.esc(m.name)}</option>`).join('')}</select>
         </label>
@@ -88,10 +88,25 @@ Views.openNewExpenseModal = function(onSaved) {
     const debtChk = overlay.querySelector('#expense-is-debt');
     const methodWrap = overlay.querySelector('#method-field-wrap');
     debtChk.addEventListener('change', () => { methodWrap.style.display = debtChk.checked ? 'none' : ''; });
+    const expMissing = () => {
+      const miss = [];
+      if (!overlay.querySelector('#exp-date').value) miss.push('تاريخ المصروف');
+      if (!overlay.querySelector('#exp-category').value) miss.push('نوع المصروف');
+      if (String(overlay.querySelector('#exp-amount').value).trim() === '') miss.push('المبلغ');
+      else if (!(Number(overlay.querySelector('#exp-amount').value) > 0)) miss.push('المبلغ لازم أكبر من صفر');
+      return miss;
+    };
+    const updateExpGate = () => U.gate(overlay, '#save-expense-btn', expMissing);
+    overlay.querySelector('#exp-date').addEventListener('input', updateExpGate);
+    overlay.querySelector('#exp-date').addEventListener('change', updateExpGate);
+    overlay.querySelector('#exp-amount').addEventListener('input', updateExpGate);
+    overlay.querySelector('#exp-category').addEventListener('change', updateExpGate);
+    updateExpGate();
 
     overlay.querySelector('#save-expense-btn').addEventListener('click', async () => {
       const form = overlay.querySelector('#expense-form');
       if (!form.reportValidity()) return;
+      if (expMissing().length) { U.toast('كمّل البيانات المطلوبة الأول', 'error'); return; }
       const data = Object.fromEntries(new FormData(form).entries());
       const isDebt = !!data.isDebt;
       await DB.add('expenses', {
@@ -99,7 +114,7 @@ Views.openNewExpenseModal = function(onSaved) {
         method: isDebt ? '' : data.method, notes: data.notes||'',
         isPaid: !isDebt, paidDate: isDebt ? null : data.date, ...entryStamp(),
       });
-      U.toast(isDebt ? 'تم تسجيل الدين — هيفضل يظهر لحد ما تدوس "تم الدفع"' : 'تم إضافة المصروف');
+      U.toast(isDebt ? 'تم تسجيل الدين — هيفضل يظهر لحد ما تدوس "تم السداد"' : 'تم إضافة المصروف');
       overlay.remove();
       if (onSaved) onSaved();
     });
@@ -111,7 +126,7 @@ function openMarkExpensePaidModal(expenseId, onSaved) {
     if (!expense) return;
     const overlay = U.openModal('تسجيل السداد', `
       <form id="pay-expense-form" class="form-grid">
-        <label>تاريخ السداد<input type="date" name="paidDate" class="input" value="${U.todayISO()}"></label>
+        <label>تاريخ السداد *<input type="date" name="paidDate" id="paid-date" class="input" required value="${U.todayISO()}"></label>
         <label>طريقة الدفع
           <select name="method" class="input">${methods.map(m => `<option>${U.esc(m.name)}</option>`).join('')}</select>
         </label>
@@ -120,8 +135,13 @@ function openMarkExpensePaidModal(expenseId, onSaved) {
       <button class="btn btn-secondary" data-close>إلغاء</button>
       <button class="btn btn-primary" id="confirm-pay-btn">تأكيد السداد</button>
     `);
+    const updatePaidGate = () => U.gate(overlay, '#confirm-pay-btn', () => overlay.querySelector('#paid-date').value ? [] : ['تاريخ السداد']);
+    overlay.querySelector('#paid-date').addEventListener('input', updatePaidGate);
+    overlay.querySelector('#paid-date').addEventListener('change', updatePaidGate);
+    updatePaidGate();
     overlay.querySelector('#confirm-pay-btn').addEventListener('click', async () => {
       const data = Object.fromEntries(new FormData(overlay.querySelector('#pay-expense-form')).entries());
+      if (!data.paidDate) { U.toast('اكتب تاريخ السداد', 'error'); return; }
       await DB.put('expenses', { ...expense, isPaid: true, paidDate: data.paidDate, method: data.method, ...editStamp() });
       if (expense.invoiceId && typeof syncInvoicePaymentState === 'function') await syncInvoicePaymentState(expense.invoiceId);
       U.toast('تم تسجيل السداد — بقى مصروف دائم في السجل');
@@ -137,12 +157,12 @@ function openEditExpenseModal(expenseId, onSaved) {
     const isDebtNow = !isExpensePaid(expense);
     const overlay = U.openModal('تعديل المصروف', `
       <form id="expense-edit-form" class="form-grid">
-        <label>التاريخ<input type="date" name="date" class="input" value="${expense.date}"></label>
+        <label>التاريخ *<input type="date" name="date" id="exp-date-edit" class="input" required value="${expense.date}"></label>
         <label>نوع المصروف
           <select name="categoryId" class="input">${cats.map(c => `<option value="${c.id}" ${expense.categoryId===c.id?'selected':''}>${U.esc(c.name)}</option>`).join('')}</select>
         </label>
         <label class="span-2">البيان<input name="description" class="input" value="${U.esc(expense.description||'')}"></label>
-        <label>المبلغ *<input required type="number" name="amount" class="input" min="0" value="${expense.amount}"></label>
+        <label>المبلغ *<input required type="number" name="amount" id="exp-amount-edit" class="input" min="0" value="${expense.amount}"></label>
         <label id="method-field-wrap-edit" style="${isDebtNow?'display:none':''}">طريقة الدفع
           <select name="method" class="input">${methods.map(m => `<option ${expense.method===m.name?'selected':''}>${U.esc(m.name)}</option>`).join('')}</select>
         </label>
@@ -159,6 +179,18 @@ function openEditExpenseModal(expenseId, onSaved) {
     const debtChk = overlay.querySelector('#expense-is-debt-edit');
     const methodWrap = overlay.querySelector('#method-field-wrap-edit');
     debtChk.addEventListener('change', () => { methodWrap.style.display = debtChk.checked ? 'none' : ''; });
+    const editMissing = () => {
+      const miss = [];
+      if (!overlay.querySelector('#exp-date-edit').value) miss.push('التاريخ');
+      if (String(overlay.querySelector('#exp-amount-edit').value).trim() === '') miss.push('المبلغ');
+      else if (!(Number(overlay.querySelector('#exp-amount-edit').value) > 0)) miss.push('المبلغ لازم أكبر من صفر');
+      return miss;
+    };
+    const updateEditGate = () => U.gate(overlay, '#save-expense-edit-btn', editMissing);
+    overlay.querySelector('#exp-date-edit').addEventListener('input', updateEditGate);
+    overlay.querySelector('#exp-date-edit').addEventListener('change', updateEditGate);
+    overlay.querySelector('#exp-amount-edit').addEventListener('input', updateEditGate);
+    updateEditGate();
 
     overlay.querySelector('#save-expense-edit-btn').addEventListener('click', async () => {
       const form = overlay.querySelector('#expense-edit-form');
