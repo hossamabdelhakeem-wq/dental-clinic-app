@@ -13,6 +13,7 @@ const ROUTES = [
   { key: 'debts', label: 'المديونيات', icon: '📋' },
   { key: 'expenses', label: 'المصروفات', icon: '🧾' },
   { key: 'doctors', label: 'حسابات الأطباء', icon: '🩺' },
+  { key: 'cycle', label: 'دورة الحسابات', icon: '🔄', perm: 'reports' },
   { key: 'reports', label: 'التقارير', icon: '📊' },
   { key: 'inventory', label: 'المخزون والفواتير', icon: '📦' },
   { key: 'settings', label: 'الإعدادات', icon: '⚙️' },
@@ -59,7 +60,7 @@ function setupSidebarToggle() {
 function renderSidebar() {
   const nav = document.getElementById('sidebar-nav');
   const GROUPS = { patients: 'العيادة', payments: 'المالية', inventory: 'المخزون', settings: 'النظام' };
-  nav.innerHTML = ROUTES.filter(r => canDo(r.key)).map(r => `${GROUPS[r.key] ? `<div class="nav-group">${GROUPS[r.key]}</div>` : ''}
+  nav.innerHTML = ROUTES.filter(r => canDo(r.perm || r.key)).map(r => `${GROUPS[r.key] ? `<div class="nav-group">${GROUPS[r.key]}</div>` : ''}
     <a href="#${r.key}" class="nav-item" data-key="${r.key}">
       <span class="nav-icon">${r.icon}</span><span class="nav-label">${r.label}</span>
     </a>`).join('');
@@ -81,7 +82,8 @@ async function route() {
   APP_STATE.route = key;
   setActiveNav(key);
   const main = document.getElementById('main-content');
-  if (!canDo(key)) {
+  const routeDef = ROUTES.find(r => r.key === key);
+  if (!canDo(routeDef ? (routeDef.perm || routeDef.key) : key)) {
     const first = ROUTES.find(r => canDo(r.key));
     if (first && AUTH.user) { location.hash = '#' + first.key; return; }
     main.innerHTML = '<div class="error-box">ليس لديك صلاحية لفتح هذه الشاشة. كلّم المدير لو محتاجها.</div>';
@@ -100,6 +102,7 @@ async function route() {
       case 'payments': await Views.payments(main, param); break;
       case 'debts': await Views.debts(main); break;
       case 'doctors': await Views.doctors(main); break;
+      case 'cycle': await Views.cycle(main, param); break;
       case 'inventory': await Views.inventory(main, param); break;
       case 'expenses': await Views.expenses(main, param); break;
       case 'reports': await Views.reports(main, param); break;
