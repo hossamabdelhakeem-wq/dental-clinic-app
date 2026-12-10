@@ -213,7 +213,7 @@ async function renderPatientProfile(main, patientId) {
             <thead><tr><th>التاريخ</th><th>نوع الزيارة</th><th>الخدمات</th><th>الإجمالي</th><th>المدفوع</th><th>المتبقي</th></tr></thead>
             <tbody>
               ${visits.map(v => `<tr class="row-click" data-href="#visits/${v.id}">
-                <td>${U.fmtDate(v.date)}</td>
+                <td>${U.fmtDate(v.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(v))}</div></td>
                 <td>${U.esc(v.visitType||'')}<div class="muted-sm ${(v.doctorName||'').trim() ? '' : 'text-bad'}">${U.esc((v.doctorName||'').trim() || 'بدون دكتور')}</div></td>
                 <td>${U.esc(v._servicesLabel||'')}</td>
                 <td>${U.money(v.total)}</td><td>${U.money(v.paid)}</td>
@@ -230,7 +230,7 @@ async function renderPatientProfile(main, patientId) {
             <thead><tr><th>التاريخ</th><th>المبلغ</th><th>الطريقة</th><th></th></tr></thead>
             <tbody>
               ${payments.sort((a,b)=>b.date.localeCompare(a.date)).map(p => `<tr>
-                <td>${U.fmtDate(p.date)}</td><td>${U.money(p.amount)}</td><td>${U.esc(p.method)}</td><td style="white-space:nowrap"><button class="btn btn-sm" data-edit-pay="${p.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del-pay="${p.id}">حذف</button></td>
+                <td>${U.fmtDate(p.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(p))}</div></td><td>${U.money(p.amount)}</td><td>${U.esc(p.method)}</td><td style="white-space:nowrap"><button class="btn btn-sm" data-edit-pay="${p.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del-pay="${p.id}">حذف</button></td>
               </tr>`).join('') || `<tr><td colspan="4" class="empty-cell">لا توجد مدفوعات</td></tr>`}
             </tbody>
           </table>
