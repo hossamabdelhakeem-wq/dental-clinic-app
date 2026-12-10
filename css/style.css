@@ -485,3 +485,10 @@ input[type=checkbox], input[type=radio] { accent-color: var(--navy); width: 16px
 .progress { height: 8px; background: #e8edf5; border-radius: 99px; overflow: hidden; margin: 12px 0; }
 .progress-bar { height: 100%; background: linear-gradient(90deg, var(--accent), var(--gold)); animation: slide 1.2s ease-in-out infinite; }
 @keyframes slide { 0% { transform: translateX(100%); } 100% { transform: translateX(-100%); } }
+
+/* ===== بوابة الزيارة: الحفظ مقفول لحد استكمال البيانات ===== */
+.visit-gate-bar { background:#fdf6e7; border:1px solid #f0e0b6; color:#8a6414; border-radius:10px; padding:9px 12px; font-size:12.5px; margin-bottom:12px; font-weight:600; }
+.visit-gate-bar.gate-ok { background:#e8f5ee; border-color:#bfe3d0; color:#17694a; }
+.gate-choice { display:flex; gap:8px; margin:6px 0 10px; flex-wrap:wrap; }
+.gate-opt { border:1px solid var(--border); background:#fff; color:var(--navy); border-radius:9px; padding:8px 18px; font-weight:700; font-size:13px; cursor:pointer; font-family:inherit; }
+.gate-opt.on { background:var(--navy); color:#fff; border-color:var(--navy); }
