@@ -114,11 +114,10 @@ Views.doctors = async function(main) {
       <div class="stat-card"><div class="stat-label">المدفوع</div><div class="stat-value stat-good">${U.money(doc.paid)}</div></div>
       <div class="stat-card"><div class="stat-label">المتبقي</div><div class="stat-value ${doc.remaining > 0 ? 'stat-bad' : ''}">${U.money(doc.remaining)}</div></div>
     </div>
-    <div class="card"><h3>الشيفتات</h3><div class="table-wrap"><table class="table"><thead><tr><th>التاريخ</th><th>عدد الحالات</th><th>دخل الشيفت</th><th>النسبة</th><th>مستحق الشيفت</th></tr></thead>
-      <tbody>${doc.shifts.map(s => `<tr><td>${U.fmtDate(s.date)}</td><td>${s.count}</td><td>${U.money(s.income)}</td><td>${pctText(s.pct)}</td><td><b>${U.money(s.share)}</b></td></tr>`).join('') || '<tr><td colspan="5" class="empty-cell">لا توجد حالات في هذا الشهر</td></tr>'}</tbody></table></div>
-      <p class="muted-sm">إجمالي مستحقات الشهر = مجموع مستحقات الشيفتات = <b>${U.money(doc.due)}</b>. مفيش خصم لتكلفة المعمل.</p></div>
     <div class="card"><h3>تفاصيل الحالات</h3><div class="table-wrap"><table class="table table-compact"><thead><tr><th>التاريخ</th><th>المريض</th><th>الخدمة</th><th>قيمة الحالة</th><th>المحصّل</th><th>النسبة</th><th>المستحق</th></tr></thead>
-      <tbody>${doc.cases.map(c => `<tr><td>${U.fmtDate(c.date)}</td><td>${U.esc(c.patient)}</td><td>${U.esc(c.service)}</td><td>${U.money(c.value)}</td><td>${U.money(c.income)}</td><td>${c.pct}%${c.provisional ? ' *' : ''}</td><td>${U.money(r2(c.share))}</td></tr>`).join('') || '<tr><td colspan="7" class="empty-cell">لا توجد حالات</td></tr>'}</tbody></table></div></div>
+      <tbody>${doc.cases.map(c => `<tr><td>${U.fmtDate(c.date)}</td><td>${U.esc(c.patient)}</td><td>${U.esc(c.service)}</td><td>${U.money(c.value)}</td><td>${U.money(c.income)}</td><td>${c.pct}%${c.provisional ? ' *' : ''}</td><td>${U.money(r2(c.share))}</td></tr>`).join('') || '<tr><td colspan="7" class="empty-cell">لا توجد حالات</td></tr>'}</tbody>
+      <tfoot><tr><td colspan="4"><b>الإجمالي (${doc.cases.length} حالة)</b></td><td><b>${U.money(doc.income)}</b></td><td></td><td><b>${U.money(doc.due)}</b></td></tr></tfoot></table></div>
+      <p class="muted-sm">المستحق = المحصّل × النسبة المحفوظة على كل حالة، من غير خصم تكلفة المعمل.${doc.provisional ? ' * حالات قديمة بدون نسبة محفوظة اتحسبت بالنسبة الحالية للدكتور.' : ''}</p></div></div>
     <div class="card"><h3>المدفوعات للدكتور عن الشهر</h3><div class="table-wrap"><table class="table table-compact"><thead><tr><th>التاريخ</th><th>طريقة الدفع</th><th>ملاحظات</th><th>المبلغ</th></tr></thead>
       <tbody>${doc.payouts.map(e => `<tr><td>${U.fmtDate(e.paidDate || e.date)}</td><td>${U.esc(e.method || '')}</td><td>${U.esc(e.notes || '')}</td><td>${U.money(e.amount)}</td></tr>`).join('') || '<tr><td colspan="4" class="empty-cell">لا توجد مدفوعات</td></tr>'}</tbody></table></div></div>`;
   wireMonth();
@@ -126,7 +125,6 @@ Views.doctors = async function(main) {
   main.querySelector('#doc-pay').addEventListener('click', () => openDoctorPayoutModal(doc, month, () => Views.doctors(main)));
   main.querySelector('#doc-export').addEventListener('click', () => U.exportToExcel([
     { name: 'الملخص', rows: [{ 'الدكتور': doc.name, 'الشهر': month, 'النسبة الحالية': doc.percent ?? '', 'الدخل (المحصّل)': doc.income, 'مستحق الشهر': doc.due, 'المدفوع': doc.paid, 'المتبقي': doc.remaining }] },
-    { name: 'الشيفتات', rows: doc.shifts.map(s => ({ 'التاريخ': U.fmtDate(s.date), 'عدد الحالات': s.count, 'دخل الشيفت': s.income, 'النسبة': s.pct === null ? 'متعددة' : s.pct, 'مستحق الشيفت': s.share })) },
     { name: 'الحالات', rows: doc.cases.map(c => ({ 'التاريخ': U.fmtDate(c.date), 'المريض': c.patient, 'الخدمة': c.service, 'قيمة الحالة': c.value, 'المحصّل': c.income, 'النسبة': c.pct, 'المستحق': r2(c.share) })) },
     { name: 'المدفوعات', rows: doc.payouts.map(e => ({ 'التاريخ': U.fmtDate(e.paidDate || e.date), 'طريقة الدفع': e.method || '', 'ملاحظات': e.notes || '', 'المبلغ': e.amount })) },
   ], `كشف_حساب_${doc.name}_${month}.xlsx`));
@@ -134,8 +132,6 @@ Views.doctors = async function(main) {
     <div class="print-header"><h1>${U.esc(clinic)}</h1><div>كشف حساب د. ${U.esc(doc.name)} — ${monthLabelOf(month)}</div></div>
     <table class="print-table"><tr><td>النسبة</td><td>${typeof doc.percent === 'number' ? doc.percent + '%' : '—'}</td><td>دخل الشهر (المحصّل)</td><td>${U.money(doc.income)}</td></tr>
       <tr><td>مستحق الشهر</td><td>${U.money(doc.due)}</td><td>المدفوع / المتبقي</td><td>${U.money(doc.paid)} / ${U.money(doc.remaining)}</td></tr></table>
-    <h3>الشيفتات</h3><table class="print-table"><tr><th>التاريخ</th><th>الحالات</th><th>دخل الشيفت</th><th>النسبة</th><th>مستحق الشيفت</th></tr>
-      ${doc.shifts.map(s => `<tr><td>${U.fmtDate(s.date)}</td><td>${s.count}</td><td>${U.money(s.income)}</td><td>${pctText(s.pct)}</td><td>${U.money(s.share)}</td></tr>`).join('')}</table>
     <h3>تفاصيل الحالات</h3><table class="print-table"><tr><th>التاريخ</th><th>المريض</th><th>الخدمة</th><th>المحصّل</th><th>النسبة</th><th>المستحق</th></tr>
       ${doc.cases.map(c => `<tr><td>${U.fmtDate(c.date)}</td><td>${U.esc(c.patient)}</td><td>${U.esc(c.service)}</td><td>${U.money(c.income)}</td><td>${c.pct}%</td><td>${U.money(r2(c.share))}</td></tr>`).join('')}</table>
     <h3>المدفوعات</h3><table class="print-table"><tr><th>التاريخ</th><th>ملاحظات</th><th>المبلغ</th></tr>
