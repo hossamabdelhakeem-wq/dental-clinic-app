@@ -27,6 +27,8 @@ async function boot() {
   APP_STATE.currency = info.value.currency || 'ج.م';
   document.getElementById('clinic-name-title').textContent = info.value.name;
   await loadAuthUsers();
+  /* أول رسمة تبقى غامقة زي شاشة الدخول، فمافيش فلاش أبيض قبلها */
+  document.body.classList.remove('booting');
   if (AUTH.required) await showLoginScreen();
   applyUserUI();
   startIdleWatch();
