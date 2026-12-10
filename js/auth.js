@@ -249,6 +249,32 @@ async function onSyncPulled() {
     .forEach(([n, p]) => guard(n, p));
 })();
 
+/* ---------- تسجيل مين عمل الإدخال ---------- */
+/* بنحفظ اسم الموظف وقت الإدخال نفسه (نسخة ثابتة) مع معرّفه، عشان السجل يفضل معروف
+   حتى لو الحساب اتشال أو اتغيّر اسمه بعد كده. السجلات القديمة من غير الحقول دي بتفضل «غير معروف». */
+function actorStamp(kind) {
+  const u = (typeof AUTH !== 'undefined' && AUTH.user) ? AUTH.user : null;
+  const p = kind === 'edit' ? 'updatedBy' : 'enteredBy';
+  const out = {};
+  out[p] = (u && u.name) ? u.name : '';
+  out[p + 'SyncId'] = (u && u.syncId) ? u.syncId : '';
+  return out;
+}
+function entryStamp() { return actorStamp('entry'); }
+function editStamp() { return actorStamp('edit'); }
+function actorName(rec, kind) {
+  if (!rec) return '';
+  const p = kind === 'edit' ? 'updatedBy' : 'enteredBy';
+  const sid = rec[p + 'SyncId'];
+  if (sid && typeof AUTH !== 'undefined' && AUTH.users && AUTH.users.length) {
+    const u = AUTH.users.find(x => x.syncId === sid);
+    if (u && u.name) return u.name;   // الاسم الحالي لو الحساب لسه موجود
+  }
+  return rec[p] || '';                // وإلا الاسم اللي اتسجل وقت الإدخال
+}
+function enteredByLabel(rec) { return actorName(rec, 'entry') || 'غير معروف'; }
+function editedByLabel(rec) { return actorName(rec, 'edit'); }
+
 /* ---------- شاشة إدارة الموظفين (في الإعدادات) ---------- */
 function digitsOnly(input) { input.addEventListener('input', () => { input.value = input.value.replace(/\D/g, ''); }); }
 const permSummary = (u) => PERMISSIONS.filter(p => u.perms && u.perms[p.key]).map(p => p.label).join('، ') || 'بدون صلاحيات';
@@ -260,7 +286,7 @@ async function renderUsersCard(container) {
   if (all.length === 0) {
     container.innerHTML = `
       <h3>الموظفين والصلاحيات</h3>
-      <p class="muted">الحماية لسه مش مفعّلة — أي حد يفتح البرنامج بيشوف ويعمل كل حاجة. ابدأ بإنشاء حساب المدير (إنت)، وبعدها البرنامج هيطلب رقم سري عند التشغيل، وتقدر تضيف موظفين وتحدد لكل واحد صلاحياته.</p>
+      <p class="muted">الحماية لسه مش مفعّلة — أي حد يفتح البرنامج بيشوف ويعمل كل حاجة. ابدأ بإنشاء حساب المدير (إنت)، وبعدها البرنامج هيطلب رقم سري عند التشغيل، وتقدر تضيف موظفين وتحدد لكل واحد صلاحياته. لحد ما تعمل حساب، أي زيارة أو دفعة أو مصروف جديدة هتتسجل باسم «غير معروف».</p>
       <form id="first-admin-form" class="form-grid" autocomplete="off">
         <label>اسمك<input name="name" class="input"></label>
         <label>الرقم السري (4 أرقام)<input name="pin" class="input" type="password" inputmode="numeric" maxlength="4"></label>
@@ -294,7 +320,7 @@ async function renderUsersCard(container) {
   }
   container.innerHTML = `
     <h3>الموظفين والصلاحيات</h3>
-    <p class="muted">كل موظف بيدخل برقم سري من 4 أرقام، وبيشوف بس الشاشات اللي إنت تسمحله بيها. البرنامج بيتقفل لوحده بعد 10 دقايق من عدم الاستخدام.</p>
+    <p class="muted">كل موظف بيدخل برقم سري من 4 أرقام، وبيشوف بس الشاشات اللي إنت تسمحله بيها. البرنامج بيتقفل لوحده بعد 10 دقايق من عدم الاستخدام. وكل زيارة أو دفعة أو مصروف بتتسجل باسم الموظف اللي دخّلها، والاسم بيظهر جنب التاريخ في السجلات.</p>
     <div class="table-wrap"><table class="table table-compact">
       <thead><tr><th>الاسم</th><th>الصلاحيات</th><th>الحالة</th><th></th></tr></thead>
       <tbody>${all.map(u => `<tr>
