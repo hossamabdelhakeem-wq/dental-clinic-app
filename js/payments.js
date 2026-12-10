@@ -41,11 +41,12 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
           </select>
           ${patientId?`<input type="hidden" name="patientId" value="${patientId}">`:''}
         </label>
-        <label class="span-2">الزيارة
-          <select name="visitId" class="input" id="pay-visit-select">
-            <option value="">بدون ربط بزيارة محددة</option>
+        <label class="span-2">الزيارة *
+          <select name="visitId" class="input" id="pay-visit-select" required>
+            <option value="">اختر الزيارة اللي الدفعة بتخصها...</option>
             ${visits.map(v => `<option value="${v.id}" ${visitId===v.id?'selected':''}>${U.fmtDate(v.date)} — متبقي ${U.money(v.remaining)}</option>`).join('')}
           </select>
+          <small id="err-visit" class="text-bad" style="display:none">الدفعة لازم تتربط بزيارتها — لو المريض لسه ما استفادش، سجّل الزيارة الأول</small>
         </label>
         <label>التاريخ<input type="date" name="date" class="input" value="${U.todayISO()}"></label>
         <label>المبلغ *
@@ -64,10 +65,20 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
       overlay.querySelector('#pay-patient-select').addEventListener('change', async (e) => {
         const pid = Number(e.target.value);
         const pvisits = pid ? await DB.byIndex('visits','patientId',pid) : [];
-        overlay.querySelector('#pay-visit-select').innerHTML = `<option value="">بدون ربط بزيارة محددة</option>` +
+        overlay.querySelector('#pay-visit-select').innerHTML = `<option value="">اختر الزيارة اللي الدفعة بتخصها...</option>` +
           pvisits.map(v => `<option value="${v.id}">${U.fmtDate(v.date)} — متبقي ${U.money(v.remaining)}</option>`).join('');
+        updatePayGate();
       });
     }
+    const updatePayGate = () => {
+      const btn = overlay.querySelector('#save-payment-btn');
+      if (btn) btn.disabled = !overlay.querySelector('#pay-visit-select').value;
+    };
+    overlay.querySelector('#pay-visit-select').addEventListener('change', () => {
+      const el = overlay.querySelector('#err-visit'); if (el) el.style.display = 'none';
+      updatePayGate();
+    });
+    updatePayGate();
     overlay.querySelector('#pay-amount').addEventListener('input', () => {
       if (String(overlay.querySelector('#pay-amount').value).trim() !== '') { const e = overlay.querySelector('#err-amount'); if (e) e.style.display = 'none'; }
     });
@@ -81,19 +92,23 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
       setAmountErr(false);
       const data = Object.fromEntries(new FormData(form).entries());
       const amount = Number(data.amount);
-      let linkedVisit = null;
-      if (data.visitId) {
-        linkedVisit = await DB.get('visits', Number(data.visitId));
-        if (amount > linkedVisit.remaining) {
-          const ok = await U.confirm(`المبلغ (${U.money(amount)}) أكبر من المتبقي على هذه الزيارة (${U.money(linkedVisit.remaining)}). هل تريد المتابعة وتسجيله كدفعة زائدة؟`);
-          if (!ok) return;
-        }
+      const visitEl = overlay.querySelector('#pay-visit-select');
+      if (!data.visitId) {
+        const el = overlay.querySelector('#err-visit'); if (el) el.style.display = 'block';
+        visitEl.scrollIntoView({ block: 'center' }); visitEl.focus({ preventScroll: true });
+        return;
       }
+      const linkedVisit = await DB.get('visits', Number(data.visitId));
+      if (amount > linkedVisit.remaining) {
+        const ok = await U.confirm(`المبلغ (${U.money(amount)}) أكبر من المتبقي على هذه الزيارة (${U.money(linkedVisit.remaining)}). هل تريد المتابعة وتسجيله كدفعة زائدة؟`);
+        if (!ok) return;
+      }
+      /* الدفعة بتتسجل بتاريخ الاستلام — مش بتاريخ بداية الحالة */
       await DB.add('payments', {
-        patientId: Number(data.patientId), visitId: data.visitId ? Number(data.visitId) : null,
+        patientId: Number(data.patientId), visitId: Number(data.visitId),
         date: data.date, amount, method: data.method, notes: data.notes||'', createdAt: new Date().toISOString(), ...entryStamp(),
       });
-      if (linkedVisit) {
+      {
         const newPaid = Number(linkedVisit.paid) + amount;
         await DB.put('visits', { ...linkedVisit, paid: newPaid, remaining: Math.max(0, linkedVisit.total - newPaid), ...editStamp() });
       }
