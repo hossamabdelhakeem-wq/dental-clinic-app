@@ -145,16 +145,29 @@ async function openDoctorPayoutModal(doc, month, onSaved) {
   const overlay = U.openModal(`تسجيل دفعة لـ د. ${doc.name}`, `
     <p class="muted-sm">المتبقي عن ${monthLabelOf(month)}: <b>${U.money(doc.remaining)}</b></p>
     <form id="payout-form" class="form-grid">
-      <label>المبلغ *<input required type="number" name="amount" class="input" min="1" step="0.01"></label>
-      <label>التاريخ<input type="date" name="date" class="input" value="${U.todayISO()}"></label>
-      <label>عن شهر<input type="month" name="month" class="input" value="${month}"></label>
+      <label>المبلغ *<input required type="number" name="amount" id="payout-amount" class="input" min="1" step="0.01"></label>
+      <label>التاريخ *<input type="date" name="date" id="payout-date" class="input" required value="${U.todayISO()}"></label>
+      <label>عن شهر *<input type="month" name="month" id="payout-month" class="input" value="${month}"></label>
       <label>طريقة الدفع<select name="method" class="input">${methods.map(m => `<option>${U.esc(m.name)}</option>`).join('')}</select></label>
       <label class="span-2">ملاحظات<input name="notes" class="input"></label>
     </form>`, '<button class="btn btn-secondary" data-close>إلغاء</button><button class="btn btn-primary" id="payout-save">حفظ الدفعة</button>');
+  const payoutMissing = () => {
+    const miss = [];
+    if (String(overlay.querySelector('#payout-amount').value).trim() === '') miss.push('المبلغ');
+    if (!overlay.querySelector('#payout-date').value) miss.push('تاريخ الدفع');
+    if (!overlay.querySelector('#payout-month').value) miss.push('عن شهر');
+    return miss;
+  };
+  const updatePayoutGate = () => U.gate(overlay, '#payout-save', payoutMissing);
+  ['#payout-amount', '#payout-date', '#payout-month'].forEach(sel => {
+    overlay.querySelector(sel).addEventListener('input', updatePayoutGate);
+    overlay.querySelector(sel).addEventListener('change', updatePayoutGate);
+  });
+  updatePayoutGate();
   overlay.querySelector('#payout-save').addEventListener('click', async () => {
     const f = overlay.querySelector('#payout-form'); if (!f.reportValidity()) return;
     const d = Object.fromEntries(new FormData(f).entries()); const amount = Number(d.amount);
-    if (!(amount > 0) || !d.month) { U.toast('المبلغ والشهر مطلوبين', 'error'); return; }
+    if (!(amount > 0) || !d.month || !d.date) { U.toast('المبلغ والتاريخ والشهر مطلوبين', 'error'); return; }
     if (d.month === month && amount > doc.remaining + 0.005 && !(await U.confirm(`المبلغ (${U.money(amount)}) أكبر من المتبقي (${U.money(doc.remaining)}). متابعة؟`))) return;
     let cat = (await DB.all('expenseCategories')).find(c => c.name === DOCTOR_PAYOUT_CATEGORY);
     if (!cat) { const id = await DB.add('expenseCategories', { name: DOCTOR_PAYOUT_CATEGORY }); cat = { id }; }
