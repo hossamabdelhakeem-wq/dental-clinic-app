@@ -16,7 +16,7 @@ Views.payments = async function(main) {
     <div class="table-wrap"><table class="table">
       <thead><tr><th>التاريخ</th><th>المريض</th><th>المبلغ</th><th>الطريقة</th><th>ملاحظات</th><th></th></tr></thead>
       <tbody>${payments.map(p => `<tr>
-        <td>${U.fmtDate(p.date)}</td><td><a href="#patients/${p.patientId}">${U.esc((patients[p.patientId]||{}).fullName||'')}</a></td>
+        <td>${U.fmtDate(p.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(p))}</div></td><td><a href="#patients/${p.patientId}">${U.esc((patients[p.patientId]||{}).fullName||'')}</a></td>
         <td>${U.money(p.amount)}</td><td>${U.esc(p.method)}</td><td>${U.esc(p.notes||'')}</td><td style="white-space:nowrap"><button class="btn btn-sm" data-edit-pay="${p.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del-pay="${p.id}">حذف</button></td>
       </tr>`).join('') || `<tr><td colspan="6" class="empty-cell">لا توجد مدفوعات</td></tr>`}</tbody>
     </table></div>`;
@@ -24,7 +24,7 @@ Views.payments = async function(main) {
   bindPaymentEdit(main);
   main.querySelector('#btn-export-payments').addEventListener('click', () => {
     U.exportToExcel([{ name: 'المدفوعات', rows: payments.map(p => ({
-      'التاريخ': U.fmtDate(p.date), 'المريض': (patients[p.patientId]||{}).fullName||'', 'المبلغ': p.amount, 'الطريقة': p.method, 'ملاحظات': p.notes||''
+      'التاريخ': U.fmtDate(p.date), 'المريض': (patients[p.patientId]||{}).fullName||'', 'المبلغ': p.amount, 'الطريقة': p.method, 'ملاحظات': p.notes||'', 'سجّلها': enteredByLabel(p)
     })) }], 'المدفوعات.xlsx');
   });
 };
@@ -91,11 +91,11 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
       }
       await DB.add('payments', {
         patientId: Number(data.patientId), visitId: data.visitId ? Number(data.visitId) : null,
-        date: data.date, amount, method: data.method, notes: data.notes||'', createdAt: new Date().toISOString(),
+        date: data.date, amount, method: data.method, notes: data.notes||'', createdAt: new Date().toISOString(), ...entryStamp(),
       });
       if (linkedVisit) {
         const newPaid = Number(linkedVisit.paid) + amount;
-        await DB.put('visits', { ...linkedVisit, paid: newPaid, remaining: Math.max(0, linkedVisit.total - newPaid) });
+        await DB.put('visits', { ...linkedVisit, paid: newPaid, remaining: Math.max(0, linkedVisit.total - newPaid), ...editStamp() });
       }
       U.toast('تم تسجيل الدفعة'); overlay.remove();
       if (onSaved) onSaved();
@@ -126,11 +126,11 @@ Views.openEditPaymentModal = async function(paymentId, onSaved) {
     const delta = amount - Number(p.amount);
     if (v && v.importedFrom !== 'legacy-sheet' && Number(v.paid) + delta > Number(v.total)
         && !(await U.confirm(`إجمالي المدفوع على الزيارة هيبقى أكبر من تكلفتها (${U.money(v.total)}). متابعة؟`))) return;
-    await DB.put('payments', { ...p, amount, date: d.date, method: d.method, notes: d.notes || '' });
+    await DB.put('payments', { ...p, amount, date: d.date, method: d.method, notes: d.notes || '', ...editStamp() });
     if (v && delta !== 0) {
       const paid = Number(v.paid) + delta;
       const remaining = v.importedFrom === 'legacy-sheet' ? Number(v.remaining) - delta : Math.max(0, Number(v.total) - paid);
-      await DB.put('visits', { ...v, paid, remaining });
+      await DB.put('visits', { ...v, paid, remaining, ...editStamp() });
     }
     U.toast('تم تعديل الدفعة'); overlay.remove();
     if (onSaved) onSaved();
@@ -149,7 +149,7 @@ Views.deletePayment = async function(paymentId, onDone) {
   if (v) {
     const paid = Number(v.paid) - Number(p.amount);
     const remaining = v.importedFrom === 'legacy-sheet' ? Number(v.remaining) + Number(p.amount) : Math.max(0, Number(v.total) - paid);
-    await DB.put('visits', { ...v, paid, remaining });
+    await DB.put('visits', { ...v, paid, remaining, ...editStamp() });
   }
   U.toast('تم حذف الدفعة'); if (onDone) onDone();
 };
@@ -217,6 +217,6 @@ function planWriteOff(patientId, visits) {
 async function applyWriteOff(plan) {
   const today = U.todayISO();
   for (const { v, take } of plan) {
-    await DB.put('visits', { ...v, total: Math.max(0, Number(v.total) - take), remaining: Math.round((Number(v.remaining) - take) * 100) / 100, writtenOff: Math.round((Number(v.writtenOff || 0) + take) * 100) / 100, writtenOffAt: today });
+    await DB.put('visits', { ...v, total: Math.max(0, Number(v.total) - take), remaining: Math.round((Number(v.remaining) - take) * 100) / 100, writtenOff: Math.round((Number(v.writtenOff || 0) + take) * 100) / 100, writtenOffAt: today, ...editStamp() });
   }
 }
