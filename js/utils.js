@@ -107,6 +107,24 @@ const U = {
       document.body.appendChild(overlay);
     });
   },
+  /* بوابة الحفظ: شريط فوق النموذج بيعدّ الناقص، وزرار الحفظ مقفول لحد ما يخلص */
+  gate(overlay, btnSel, missingFn) {
+    const body = overlay.querySelector('.modal-body') || overlay;
+    let bar = body.querySelector('.gate-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'visit-gate-bar gate-bar';
+      bar.innerHTML = '<b>قبل الحفظ:</b> <span class="gate-missing">كمّل البيانات المطلوبة</span>';
+      body.insertBefore(bar, body.firstChild);
+    }
+    const miss = missingFn();
+    const btn = overlay.querySelector(btnSel);
+    if (btn) btn.disabled = miss.length > 0;
+    const span = bar.querySelector('.gate-missing');
+    if (span) span.textContent = miss.length ? ('ناقص: ' + miss.join(' · ')) : 'كل البيانات اتكتبت — تقدر تحفظ';
+    bar.classList.toggle('gate-ok', miss.length === 0);
+    return miss;
+  },
   openModal(title, bodyHTML, footerHTML, opts={}) {
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
