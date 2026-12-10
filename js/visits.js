@@ -22,7 +22,7 @@ Views.visits = async function(main, param) {
   const tbody = main.querySelector('#visits-tbody');
   const draw = (list) => {
     tbody.innerHTML = list.map(v => `<tr class="row-click" data-href="#visits/${v.id}">
-      <td>${U.fmtDate(v.date)}</td><td>${U.esc((patients[v.patientId]||{}).fileNumber||'')}</td>
+      <td>${U.fmtDate(v.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(v))}</div></td><td>${U.esc((patients[v.patientId]||{}).fileNumber||'')}</td>
       <td>${U.esc((patients[v.patientId]||{}).fullName||'')}</td>
       <td>${U.esc(v.visitType||'')}</td><td>${U.esc(v.doctorName||'')}</td><td>${U.money(v.total)}</td><td>${U.money(v.paid)}</td>
       <td class="${v.remaining>0?'text-bad':''}">${U.money(v.remaining)}</td>
@@ -321,10 +321,10 @@ Views.openNewVisitModal = function(patientId, opts={}) {
         patientId: Number(data.patientId), appointmentId: opts.appointmentId || null,
         date: data.date, visitType: data.visitType, diagnosis: data.diagnosis || '', doctorNotes: overlay.querySelector('#doctor-notes').value,
         doctorName: data.doctorName || '', doctorPercent: await doctorPercentFor(data.doctorName),
-        discountType: dType, discountValue: dVal, subtotal, total, paid, paidEntered, remaining: Math.max(0, total - paid), createdAt: new Date().toISOString(), isDeleted: false,
+        discountType: dType, discountValue: dVal, subtotal, total, paid, paidEntered, remaining: Math.max(0, total - paid), createdAt: new Date().toISOString(), isDeleted: false, ...entryStamp(),
       });
       for (const it of lineItems) await DB.add('visitServices', { visitId, serviceId: it.serviceId, serviceName: it.serviceName, tooth: it.tooth||'', price: it.price, qty: 1 });
-      if (paid > 0) await DB.add('payments', { patientId: Number(data.patientId), visitId, date: data.date, amount: paid, method: methodEl.value, notes: 'دفعة عند تسجيل الزيارة', createdAt: new Date().toISOString() });
+      if (paid > 0) await DB.add('payments', { patientId: Number(data.patientId), visitId, date: data.date, amount: paid, method: methodEl.value, notes: 'دفعة عند تسجيل الزيارة', createdAt: new Date().toISOString(), ...entryStamp() });
       if (opts.prefillService && opts.prefillService.id) {
         await DB.put('treatmentPlans', { ...opts.prefillService, status: 'مكتمل', convertedVisitId: visitId });
       }
@@ -372,12 +372,14 @@ async function renderVisitDetail(main, visitId) {
         ${visit.diagnosis ? `<p><b>التشخيص:</b> ${U.esc(visit.diagnosis)}</p>` : ''}
         ${visit.doctorName ? `<p><b>دكتور الشيفت:</b> ${U.esc(visit.doctorName)}</p>` : ''}
         ${visit.doctorNotes ? `<p><b>ملاحظات الطبيب:</b> ${U.esc(visit.doctorNotes)}</p>` : ''}
+        <p class="muted-sm"><b>سجّلها:</b> ${U.esc(actorName(visit, 'entry') || 'غير معروف')}${visit.createdAt ? ` — ${U.fmtDateTime(visit.createdAt)}` : ''}</p>
+        ${editedByLabel(visit) ? `<p class="muted-sm"><b>آخر تعديل:</b> ${U.esc(editedByLabel(visit))}${visit.updatedAt ? ` — ${U.fmtDateTime(visit.updatedAt)}` : ''}</p>` : ''}
       </div>
       <div class="card">
         <h3>الدفعات المرتبطة بهذه الزيارة</h3>
         <table class="table table-compact">
           <thead><tr><th>التاريخ</th><th>المبلغ</th><th>الطريقة</th><th></th></tr></thead>
-          <tbody>${payments.map(p => `<tr><td>${U.fmtDate(p.date)}</td><td>${U.money(p.amount)}</td><td>${U.esc(p.method)}</td><td style="white-space:nowrap"><button class="btn btn-sm" data-edit-pay="${p.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del-pay="${p.id}">حذف</button></td></tr>`).join('') || `<tr><td colspan="4" class="empty-cell">لا توجد دفعات</td></tr>`}</tbody>
+          <tbody>${payments.map(p => `<tr><td>${U.fmtDate(p.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(p))}</div></td><td>${U.money(p.amount)}</td><td>${U.esc(p.method)}</td><td style="white-space:nowrap"><button class="btn btn-sm" data-edit-pay="${p.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del-pay="${p.id}">حذف</button></td></tr>`).join('') || `<tr><td colspan="4" class="empty-cell">لا توجد دفعات</td></tr>`}</tbody>
         </table>
       </div>
     </div>`;
@@ -388,7 +390,7 @@ async function renderVisitDetail(main, visitId) {
   if (undoWO) undoWO.addEventListener('click', async () => {
     if (!(await U.confirm(`إلغاء الإعفاء (${U.money(visit.writtenOff)}) وإرجاع الدين على الزيارة؟`))) return;
     const w = Number(visit.writtenOff);
-    await DB.put('visits', { ...visit, total: Number(visit.total) + w, remaining: Number(visit.remaining) + w, writtenOff: 0, writtenOffAt: null });
+    await DB.put('visits', { ...visit, total: Number(visit.total) + w, remaining: Number(visit.remaining) + w, writtenOff: 0, writtenOffAt: null, ...editStamp() });
     U.toast('تم إلغاء الإعفاء'); route();
   });
   main.querySelector('#btn-delete-visit').addEventListener('click', () => deleteVisitFlow(visit, () => goto('#patients/' + visit.patientId)));
@@ -397,8 +399,8 @@ async function renderVisitDetail(main, visitId) {
       '<button class="btn btn-secondary" data-close>إلغاء</button><button class="btn btn-primary" id="vd-save">حفظ</button>');
     ov.querySelector('#vd-save').addEventListener('click', async () => {
       const nd = ov.querySelector('#vd-input').value; if (!nd) return;
-      await DB.put('visits', { ...visit, date: nd });
-      for (const p of payments) if (p.date === visit.date) await DB.put('payments', { ...p, date: nd });
+      await DB.put('visits', { ...visit, date: nd, ...editStamp() });
+      for (const p of payments) if (p.date === visit.date) await DB.put('payments', { ...p, date: nd, ...editStamp() });
       ov.remove(); U.toast('تم تحديث التاريخ'); route();
     });
   });
@@ -518,7 +520,7 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
     if (visit.importedFrom !== 'legacy-sheet' && Number(visit.paid) > total && !(await U.confirm(`المدفوع (${U.money(visit.paid)}) أكبر من الإجمالي الجديد (${U.money(total)}). متابعة؟`))) return;
     const f = Object.fromEntries(new FormData(overlay.querySelector('#visit-edit-form')).entries());
     await DB.put('visits', { ...visit, visitType: f.visitType, doctorName: f.doctorName || '', doctorPercent: (f.doctorName || '') === (visit.doctorName || '') ? visit.doctorPercent : await doctorPercentFor(f.doctorName), diagnosis: f.diagnosis || '', doctorNotes: f.doctorNotes || '',
-      discountType: overlay.querySelector('#ev-dtype').value, discountValue: Number(overlay.querySelector('#ev-dval').value) || 0, subtotal, total, remaining });
+      discountType: overlay.querySelector('#ev-dtype').value, discountValue: Number(overlay.querySelector('#ev-dval').value) || 0, subtotal, total, remaining, ...editStamp() });
     for (const it of items) {
       if (it.id) await DB.put('visitServices', it);
       else await DB.add('visitServices', { visitId, serviceId: it.serviceId, serviceName: it.serviceName, tooth: it.tooth || '', price: it.price, qty: 1 });
@@ -541,4 +543,4 @@ async function deleteVisitFlow(visit, onDone) {
   for (const t of linkedPlans) await DB.put('treatmentPlans', { ...t, convertedVisitId: null, status: 'مخطط' });
   await DB.delete('visits', visit.id);
   U.toast('تم حذف الزيارة'); onDone();
-       }
+}
