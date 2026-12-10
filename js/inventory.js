@@ -1364,7 +1364,7 @@ async function saveInvoiceFromReview(data, fileInfo) {
   const discount = Math.max(0, r2n(Number(data.discount) || 0));
   const tax = Math.max(0, r2n(Number(data.tax) || 0));
   const net = Math.max(0, r2n(itemsTotal - discount + tax));
-  /* كل الفاتورة بتدخل دين على العيادة؛ مفيش مصروف مدفوع عند الاستيراد. السداد بيتم لاحقًا من شاشة المصروفات بزرار "تم الدفع" */
+  /* كل الفاتورة بتدخل دين على العيادة؛ مفيش مصروف مدفوع عند الاستيراد. السداد بيتم لاحقًا من شاشة المصروفات بزرار "تم السداد" */
   const paid = 0;
   const remaining = net;
   const id = await DB.add('supplierInvoices', { supplier: data.supplier.trim(), invoiceNo: data.invoiceNo.trim(), date: data.date,
@@ -1574,7 +1574,7 @@ async function openInvoiceReview(ex, fileInfo) {
     const diff = ex.total != null ? r2n(tot - ex.total) : 0;
     sum.innerHTML = `<div>إجمالي الأصناف: <b>${U.money(r2n(tot))}</b></div>
       <div>الصافي بعد الخصم والضريبة: <b>${U.money(net)}</b> — هيتسجل دين على العيادة في المصروفات</div>
-      <div class="muted-sm">مفيش مصروف مدفوع هيتسجل دلوقتي. لما تسدد المورد، افتح المصروفات ودوس "تم الدفع" على الدين فيتحول لمصروف.</div>
+      <div class="muted-sm">مفيش مصروف مدفوع هيتسجل دلوقتي. لما تسدد المورد، افتح المصروفات ودوس "تم السداد" على الدين فيتحول لمصروف.</div>
       ${ex.total != null && Math.abs(diff) > 0.5 ? `<div class="text-bad">إجمالي الفاتورة المقروء ${U.money(ex.total)} — فرق ${U.money(diff)} عن إجمالي الأصناف، راجع الأسطر</div>` : ''}
       ${ex.total == null ? `<div class="text-bad">إجمالي الفاتورة لسه محتاج تصحيحك: مفيش إجمالي متأكد لحد ما السطور تتظبط وتتطابق</div>` : ''}`;
     rows.forEach((r, i) => {
@@ -1624,4 +1624,4 @@ async function openInvoiceReview(ex, fileInfo) {
     U.toast(parts.join(' '));
     ov.remove(); INV.tab = 'items'; if (location.hash !== '#inventory') location.hash = '#inventory'; else route();
   });
-}
+         }
