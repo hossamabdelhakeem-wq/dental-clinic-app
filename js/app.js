@@ -70,6 +70,12 @@ function setActiveNav(key) {
 }
 
 async function route() {
+  /* بوابة: ممنوع التنقل بين الشاشات وفي إيد الموظف زيارة لسه ما اتحفظتش */
+  if (APP_STATE.formLock) {
+    if (APP_STATE.route) location.hash = '#' + APP_STATE.route;
+    U.toast('كمّل الزيارة الأول — الحفظ مقفول لحد ما البيانات تكتمل', 'error');
+    return;
+  }
   let hash = location.hash.replace('#','') || 'dashboard';
   const [key, param] = hash.split('/');
   APP_STATE.route = key;
