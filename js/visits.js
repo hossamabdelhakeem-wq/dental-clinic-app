@@ -543,4 +543,4 @@ async function deleteVisitFlow(visit, onDone) {
   for (const t of linkedPlans) await DB.put('treatmentPlans', { ...t, convertedVisitId: null, status: 'مخطط' });
   await DB.delete('visits', visit.id);
   U.toast('تم حذف الزيارة'); onDone();
-}
+       }
