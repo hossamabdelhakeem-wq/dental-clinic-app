@@ -1624,4 +1624,4 @@ async function openInvoiceReview(ex, fileInfo) {
     U.toast(parts.join(' '));
     ov.remove(); INV.tab = 'items'; if (location.hash !== '#inventory') location.hash = '#inventory'; else route();
   });
-         }
+}
