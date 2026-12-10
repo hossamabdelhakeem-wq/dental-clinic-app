@@ -516,3 +516,103 @@ input[type=checkbox], input[type=radio] { accent-color: var(--navy); width: 16px
 .cyc-row .op { color:var(--muted); font-weight:800; margin-inline-end:6px; }
 .cyc-row .amt.neg, .cyc-row .pc.neg { color:var(--bad); }
 .cyc-row .amt.pos, .cyc-row .pc.pos { color:var(--good); }
+
+/* =========================================================
+   شاشة الدخول: دخلة هادية وسريعة
+   العلامة بترسى ← الاسم بييجي ← اختيار الاسم ← الأزرار، وكله خلاص في أقل من ثانية.
+   كل الحركة transform/opacity بس، فبتفضل سلسة على موبايل المكتب.
+   ========================================================= */
+/* الخط بيخص شاشة الدخول بس، فباقي الشاشات زي ما هي */
+@font-face { font-family:'Noto Sans Arabic'; font-style:normal; font-weight:400; font-display:swap;
+  src:url('../assets/fonts/NotoSansArabic-Regular.ttf') format('truetype'); }
+@font-face { font-family:'Noto Sans Arabic'; font-style:normal; font-weight:600; font-display:swap;
+  src:url('../assets/fonts/NotoSansArabic-SemiBold.ttf') format('truetype'); }
+#login-screen { background: linear-gradient(160deg,#0B1B36 0%,#0F3B37 100%); font-family:'Noto Sans Arabic', "Segoe UI", Tahoma, Arial, sans-serif; }
+#login-screen .login-box { border-radius: 20px; }
+#login-screen .login-box h2 { display: none; }
+
+#login-screen { overflow: hidden; }
+#login-screen::before,
+#login-screen::after {
+  content: ''; position: absolute; width: 110vmax; height: 110vmax; border-radius: 50%;
+  pointer-events: none; will-change: transform;
+}
+#login-screen::before {
+  top: -46vmax; right: -36vmax;
+  background: radial-gradient(circle at 50% 50%, rgba(15,118,110,.50) 0%, rgba(15,118,110,0) 62%);
+  animation: auraA 19s ease-in-out infinite alternate;
+}
+#login-screen::after {
+  bottom: -52vmax; left: -40vmax;
+  background: radial-gradient(circle at 50% 50%, rgba(26,60,110,.52) 0%, rgba(26,60,110,0) 60%);
+  animation: auraB 23s ease-in-out infinite alternate;
+}
+@keyframes auraA { from { transform: translate3d(0,0,0) scale(1); } to { transform: translate3d(-5vmax,3vmax,0) scale(1.07); } }
+@keyframes auraB { from { transform: translate3d(0,0,0) scale(1.04); } to { transform: translate3d(4vmax,-3vmax,0) scale(1); } }
+
+.login-box { position: relative; z-index: 2; min-height: 428px; display: flex; flex-direction: column; justify-content: center; }
+.login-head { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 14px; }
+.login-mark { height: 56px; width: auto; display: block; }
+.login-word { width: 196px; height: auto; display: block; opacity: .95; }
+
+#login-screen.login-enter .login-box { animation: boxIn .40s cubic-bezier(.22,.7,.24,1) .05s both; }
+#login-screen.login-enter .login-mark { animation: markIn .46s cubic-bezier(.22,.7,.24,1) .12s both; }
+#login-screen.login-enter .login-word { animation: riseIn .42s cubic-bezier(.22,.7,.24,1) .24s both; }
+#login-screen.login-enter .login-box > p { animation: riseIn .38s cubic-bezier(.22,.7,.24,1) .34s both; }
+#login-screen.login-enter .pin-dots { animation: riseIn .36s cubic-bezier(.22,.7,.24,1) .38s both; }
+#login-screen.login-enter .login-users,
+#login-screen.login-enter .pin-pad { animation: riseIn .40s cubic-bezier(.22,.7,.24,1) .42s both; }
+#login-screen.login-enter .login-links,
+#login-screen.login-enter .login-msg { animation: riseIn .36s cubic-bezier(.22,.7,.24,1) .50s both; }
+
+@keyframes boxIn { from { opacity: 0; transform: translate3d(0,16px,0) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes markIn { from { opacity: 0; transform: translate3d(0,14px,0) scale(.94); } to { opacity: 1; transform: none; } }
+@keyframes riseIn { from { opacity: 0; transform: translate3d(0,8px,0); } to { opacity: 1; transform: none; } }
+
+/* أي لمسة بتختصر الدخلة كلها لآخرها فورًا */
+#login-screen.login-fast .login-box,
+#login-screen.login-fast .login-mark,
+#login-screen.login-fast .login-word,
+#login-screen.login-fast .login-box > p,
+#login-screen.login-fast .login-users,
+#login-screen.login-fast .pin-pad,
+#login-screen.login-fast .pin-dots,
+#login-screen.login-fast .login-links,
+#login-screen.login-fast .login-msg { animation-duration: .001s !important; animation-delay: 0s !important; }
+
+/* من اختيار الاسم للرقم السري */
+.login-box.step-in { animation: stepIn .22s cubic-bezier(.22,.7,.24,1) both; }
+@keyframes stepIn { from { opacity: .35; transform: translate3d(0,5px,0); } to { opacity: 1; transform: none; } }
+
+/* الخروج للتطبيق */
+#login-screen.login-exit { opacity: 0; transition: opacity .24s ease; pointer-events: none; }
+#login-screen.login-exit .login-box { transform: scale(1.012); transition: transform .24s ease; }
+#app-shell.app-in { animation: appIn .30s ease both; }
+@keyframes appIn { from { opacity: 0; transform: translate3d(0,6px,0); } to { opacity: 1; transform: none; } }
+
+.pin-dots span { transition: background .16s ease, transform .16s ease; }
+.pin-dots span.on { transform: scale(1.06); }
+
+@media (prefers-reduced-motion: reduce) {
+  #login-screen::before, #login-screen::after { animation: none; }
+  #login-screen.login-enter .login-box,
+  #login-screen.login-enter .login-mark,
+  #login-screen.login-enter .login-word,
+  #login-screen.login-enter .login-box > p,
+  #login-screen.login-enter .login-users,
+  #login-screen.login-enter .pin-pad,
+  #login-screen.login-enter .pin-dots,
+  #login-screen.login-enter .login-links,
+  #login-screen.login-enter .login-msg,
+  .login-box.step-in, #app-shell.app-in { animation: none !important; }
+}
+
+/* أسماء الموظفين: هي أول حاجة بيتعملها، فبتاخد لون هادي مش أبيض فاضي */
+.login-user { background: #F1F8F6; border-color: transparent; font-weight: 600; color: #0E2B2A; }
+.login-user:hover { background: #fff; border-color: #0F766E; color: #0B5D56; }
+.login-links { display: flex; justify-content: center; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
+.login-links .login-link { margin-top: 0; }
+
+/* أول رسمة للتطبيق: غامقة زي شاشة الدخول، والتطبيق مستخبي لحد ما نعرف في دخول ولا لأ */
+body.booting { background: #0B1B36; }
+body.booting #app-shell { visibility: hidden; }
