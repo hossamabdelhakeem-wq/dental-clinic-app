@@ -1,7 +1,9 @@
 /* =========================================================
    cycle.js — دورة الحسابات
    الترتيب: الإيراد المحصّل ← المصروفات المربوطة بالحالات ←
-   مستحقات الأطباء ← مصروفات التشغيل ← صافي ربح العيادة.
+   مدفوعات الأطباء (اللي اتدفع فعلاً في الفترة) ← مصروفات التشغيل ← صافي ربح العيادة.
+   - مستحقات الأطباء اللي اتولدت ولسه ما اتدفعتش بتظهر كملاحظة في «قبل ما تعتمد الفترة»،
+     ومش بتتخصم من صافي الربح.
    - الإيراد = الدفعات اللي اتقبضت في الفترة (تاريخ الاستلام)،
      مش بقيمة الشغل ولا بتاريخ بداية الحالة.
    - كل رقم بيقرأ من سجلات متسجلة، ومفيش أي حاجة بتتخصم لوحدها.
@@ -16,6 +18,17 @@ const cycPct = (part, whole) => (whole > 0 ? (Number(part) || 0) / whole * 100 :
 const cycPctText = (p, whole) => (whole > 0 ? cycPct(p, whole).toFixed(1) + '%' : '—');
 /* جمع عربي بسيط: 1 → مفرد، 2 → مثنى، 3-10 → جمع، 11+ → مفرد */
 const cycN = (n, one, two, many) => { const x = Number(n) || 0; if (x === 1) return `${x} ${one}`; if (x === 2) return two; if (x >= 3 && x <= 10) return `${x} ${many}`; return `${x} ${one}`; };
+/* نسب بتربيع واحد عشري ومجموعها 100.0 بالظبط (طريقة أكبر باقي) */
+function cycPercents(parts, total) {
+  const vals = parts.map(v => Math.max(0, Number(v) || 0));
+  if (!(total > 0)) return vals.map(() => 0);
+  const exact = vals.map(v => v / total * 1000);
+  const out = exact.map(x => Math.floor(x));
+  let rest = 1000 - out.reduce((a, b) => a + b, 0);
+  const order = exact.map((x, i) => ({ i, frac: x - Math.floor(x) })).sort((a, b) => b.frac - a.frac);
+  for (let k = 0; k < order.length && rest > 0; k++) { out[order[k].i]++; rest--; }
+  return out.map(x => x / 10);
+}
 
 function cycRange(key, fromV, toV) {
   const today = new Date();
@@ -71,12 +84,16 @@ async function computeCycle(from, to) {
 
   /* 3) المصروفات: المربوطة بحالة (معمل/مواد) — مدفوعات الأطباء — مصروفات التشغيل */
   const paidExp = expenses.filter(e => isExpensePaid(e) && inR(expenseEffectiveDate(e)));
-  const directRows = paidExp.filter(e => e.visitId != null);
+  const directRows = paidExp.filter(e => e.visitId != null && !cycTrim(e.doctorName));
   const payoutRows = paidExp.filter(e => !!cycTrim(e.doctorName));
   const opRows = paidExp.filter(e => e.visitId == null && !cycTrim(e.doctorName));
   const direct = cycSum(directRows, e => e.amount);
   const opTotal = cycSum(opRows, e => e.amount);
+  const doctorPaid = cycSum(payoutRows, e => e.amount);
   payoutRows.forEach(e => { const d = perDoc[cycTrim(e.doctorName)]; if (d) d.paid = cycR2(d.paid + Number(e.amount || 0)); });
+  /* المستحق اللي اتولد ولسه ما اتدفعش — للملاحظة بس، مش بيتخصم */
+  const unpaidDocs = Object.values(perDoc).map(x => ({ name: x.name, share: x.share, paid: x.paid, unpaid: cycR2(x.share - x.paid) })).filter(x => x.unpaid > 0);
+  const doctorUnpaid = cycR2(unpaidDocs.reduce((s, x) => s + x.unpaid, 0));
 
   /* 4) حالات الفترة اللي ناقصها حاجة */
   const periodVisits = visits.filter(v => !v.isDeleted && inR(v.date));
@@ -89,13 +106,13 @@ async function computeCycle(from, to) {
   const openDebt = expenses.filter(e => !isExpensePaid(e));
 
   const gross = cycR2(income - direct);
-  const beforeOp = cycR2(gross - dues);
+  const beforeOp = cycR2(gross - doctorPaid);
   const net = cycR2(beforeOp - opTotal);
 
   return {
     from, to, payRows, docRows, directRows, opRows, payoutRows, perDoc, noDoc,
     periodVisits, labUnpaid, stillDue, openDebt, catName, patName,
-    income, direct, dues, opTotal, gross, beforeOp, net,
+    income, direct, dues, doctorPaid, doctorUnpaid, unpaidDocs, opTotal, gross, beforeOp, net,
     docList: Object.values(perDoc).sort((a, b) => b.share - a.share),
   };
 }
@@ -104,6 +121,8 @@ Views.cycle = async function (main) {
   const st = CYCLE_STATE;
   const { from, to } = cycRange(st.range, st.from, st.to);
   const d = await computeCycle(from, to);
+  const pcts = cycPercents([d.direct, d.doctorPaid, d.opTotal, Math.max(0, d.net)], d.income);
+  const pctOf = (i) => (d.income > 0 ? pcts[i].toFixed(1) + '%' : '—');
   const seg = (k) => `<button data-range="${k}" class="${st.range === k ? 'active' : ''}">${({ day: 'يوم', week: 'أسبوع', month: 'شهر', lastmonth: 'الشهر الماضي', custom: 'فترة' })[k]}</button>`;
 
   main.innerHTML = `
@@ -125,14 +144,14 @@ Views.cycle = async function (main) {
     <div class="card">
       <div class="card-header-row"><h3>وين رايح الإيراد</h3><span class="muted-sm">كل النسب من إجمالي الإيراد المحصّل</span></div>
       ${d.income > 0 ? `<div class="cyc-bar">
-        ${d.direct > 0 ? `<span style="width:${Math.max(0, cycPct(d.direct, d.income)).toFixed(1)}%;background:#d14343">${cycPctText(d.direct, d.income)}</span>` : ''}
-        ${d.dues > 0 ? `<span style="width:${Math.max(0, cycPct(d.dues, d.income)).toFixed(1)}%;background:#2f6bd8">${cycPctText(d.dues, d.income)}</span>` : ''}
-        ${d.opTotal > 0 ? `<span style="width:${Math.max(0, cycPct(d.opTotal, d.income)).toFixed(1)}%;background:#c9962a">${cycPctText(d.opTotal, d.income)}</span>` : ''}
-        ${d.net > 0 ? `<span style="width:${Math.max(0, cycPct(d.net, d.income)).toFixed(1)}%;background:#1f9d6b">${cycPctText(d.net, d.income)}</span>` : ''}
+        ${d.direct > 0 ? `<span style="width:${pcts[0]}%;background:#d14343">${pctOf(0)}</span>` : ''}
+        ${d.doctorPaid > 0 ? `<span style="width:${pcts[1]}%;background:#2f6bd8">${pctOf(1)}</span>` : ''}
+        ${d.opTotal > 0 ? `<span style="width:${pcts[2]}%;background:#c9962a">${pctOf(2)}</span>` : ''}
+        ${d.net > 0 ? `<span style="width:${pcts[3]}%;background:#1f9d6b">${pctOf(3)}</span>` : ''}
       </div>
       <div class="cyc-legend">
         <span><i style="background:#d14343"></i>مصروفات مباشرة على الحالات</span>
-        <span><i style="background:#2f6bd8"></i>مستحقات الأطباء</span>
+        <span><i style="background:#2f6bd8"></i>مدفوعات الأطباء (المدفوعة فعلاً)</span>
         <span><i style="background:#c9962a"></i>مصروفات تشغيل</span>
         <span><i style="background:#1f9d6b"></i>صافي ربح العيادة</span>
       </div>` : `<p class="muted-sm" style="margin:0">مفيش دفعات محصّلة في الفترة دي.</p>`}
@@ -147,32 +166,32 @@ Views.cycle = async function (main) {
       <div class="cyc-row minus" data-open="direct">
         <div><div class="lbl"><span class="op">−</span>مصروفات مباشرة على الحالات</div><div class="sub">معمل ومواد مربوطة بزيارات معينة (${cycN(d.directRows.length, 'سجل', 'سجلين', 'سجلات')})</div></div>
         <div class="amt neg">${U.money(d.direct)}</div>
-        <div class="pc">${cycPctText(d.direct, d.income)}</div>
+        <div class="pc">${pctOf(0)}</div>
       </div>
       <div class="cyc-row total" data-open="gross">
         <div><div class="lbl"><span class="op">=</span>ربح إجمالي</div><div class="sub">قبل نصيب الأطباء وقبل مصاريف التشغيل</div></div>
         <div class="amt">${U.money(d.gross)}</div>
         <div class="pc">${cycPctText(d.gross, d.income)}</div>
       </div>
-      <div class="cyc-row minus" data-open="dues">
-        <div><div class="lbl"><span class="op">−</span>مستحقات الأطباء</div><div class="sub">نسبة كل دكتور على المحصّل بتاعه — من غير خصم المعمل</div></div>
-        <div class="amt neg">${U.money(d.dues)}</div>
-        <div class="pc">${cycPctText(d.dues, d.income)}</div>
+      <div class="cyc-row minus" data-open="payouts">
+        <div><div class="lbl"><span class="op">−</span>مدفوعات الأطباء (اللي اتدفع فعلاً)</div><div class="sub">الدفعات المسجلة للدكاترة في الفترة بتاريخ السداد (${cycN(d.payoutRows.length, 'دفعة', 'دفعتين', 'دفعات')}) — مش مستحقاتهم المحسوبة</div></div>
+        <div class="amt neg">${U.money(d.doctorPaid)}</div>
+        <div class="pc">${pctOf(1)}</div>
       </div>
       <div class="cyc-row total" data-open="beforeop">
-        <div><div class="lbl"><span class="op">=</span>ربح العيادة قبل التشغيل</div><div class="sub">ده اللي بيفضل للعيادة من الشغل نفسه</div></div>
+        <div><div class="lbl"><span class="op">=</span>ربح العيادة قبل التشغيل</div><div class="sub">ده اللي بيفضل للعيادة بعد اللي اتدفع للدكاترة فعلاً</div></div>
         <div class="amt">${U.money(d.beforeOp)}</div>
         <div class="pc">${cycPctText(d.beforeOp, d.income)}</div>
       </div>
       <div class="cyc-row minus" data-open="operating">
         <div><div class="lbl"><span class="op">−</span>مصروفات تشغيل</div><div class="sub">إيجار، مرتبات، كهرباء، مستلزمات — اللي اتسجل واتدفع في الفترة (${cycN(d.opRows.length, 'مصروف', 'مصروفين', 'مصروفات')})</div></div>
         <div class="amt neg">${U.money(d.opTotal)}</div>
-        <div class="pc">${cycPctText(d.opTotal, d.income)}</div>
+        <div class="pc">${pctOf(2)}</div>
       </div>
       <div class="cyc-row grand" data-open="net">
         <div><div class="lbl"><span class="op">=</span>صافي ربح العيادة</div><div class="sub">الباقي بعد كل حاجة</div></div>
         <div class="amt ${d.net < 0 ? 'neg' : 'pos'}">${U.money(d.net)}</div>
-        <div class="pc ${d.net < 0 ? 'neg' : 'pos'}">${cycPctText(d.net, d.income)}</div>
+        <div class="pc ${d.net < 0 ? 'neg' : 'pos'}">${pctOf(3)}</div>
       </div>
     </div>
 
@@ -188,7 +207,7 @@ Views.cycle = async function (main) {
             <td>${U.money(x.paid)}</td>
             <td class="${x.share - x.paid > 0 ? 'text-bad' : ''}">${U.money(cycR2(x.share - x.paid))}</td></tr>`).join('') || '<tr><td colspan="6" class="empty-cell">مفيش حالات في الفترة</td></tr>'}</tbody>
         </table></div>
-        <p class="muted-sm">الإجمالي ${U.money(d.dues)} = ${cycPctText(d.dues, d.income)} من إيراد الفترة. النسبة المحفوظة على كل حالة وقت تسجيلها.${d.docList.some(x => x.provisional) ? ' * فيه حالات قديمة بدون نسبة محفوظة اتحسبت بالنسبة الحالية للدكتور.' : ''}</p>
+        <p class="muted-sm">المستحق ${U.money(d.dues)} = ${cycPctText(d.dues, d.income)} من إيراد الفترة (نسبة محفوظة على كل حالة وقت تسجيلها). اللي اتدفع منهم ${U.money(d.doctorPaid)} هو بس اللي مخصوم فوق؛ الباقي ${U.money(d.doctorUnpaid)} لسه مستحق.${d.docList.some(x => x.provisional) ? ' * فيه حالات قديمة بدون نسبة محفوظة اتحسبت بالنسبة الحالية للدكتور.' : ''}</p>
       </div>
       <div class="card">
         <h3>من فين الأرقام</h3>
@@ -209,9 +228,10 @@ Views.cycle = async function (main) {
       <p class="muted-sm" style="margin:0">
         ${d.labUnpaid.length ? `${cycN(d.labUnpaid.length, 'حالة', 'حالتين', 'حالات')} عليها معمل متسجل ولسه ما اتدفعش (مش داخل في المصروفات المدفوعة). ` : ''}
         ${d.stillDue.length ? `${cycN(d.stillDue.length, 'حالة', 'حالتين', 'حالات')} متبقي عليهم تحصيل. ` : ''}
+        ${d.doctorUnpaid > 0 ? `فيه ${U.money(d.doctorUnpaid)} مستحقات أطباء اتولدت في الفترة ولسه ما اتدفعتش (${cycN(d.unpaidDocs.length, 'دكتور', 'دكتورين', 'دكاترة')}) — لسه مستحقة عليك ومش مخصومة من صافي الربح فوق، لأن الخصم على اللي اتدفع فعلاً. ` : ''}
         ${d.noDoc.count ? `${cycN(d.noDoc.count, 'دفعة', 'دفعتين', 'دفعات')} (${U.money(d.noDoc.amount)}) غير مربوطة بزيارة أو زيارتها من غير دكتور — داخلة في الإيراد، بس مش هتتحسب في نصيب أي دكتور. ` : ''}
         ${d.openDebt.length ? `فيه ${cycN(d.openDebt.length, 'دين مفتوح', 'دينين مفتوحين', 'ديون مفتوحة')} (${U.money(cycSum(d.openDebt, e => e.amount))}) لسه ما اتدفعش، فمش داخل في الحساب. ` : ''}
-        ${(!d.labUnpaid.length && !d.stillDue.length && !d.noDoc.count && !d.openDebt.length) ? 'كل حاجة متسجلة ومكتملة في الفترة دي.' : 'الرقم فوق صح على اللي متسجل؛ اللي ناقص بيظهر هنا لحد ما يتظبط.'}
+        ${(!d.labUnpaid.length && !d.stillDue.length && !d.noDoc.count && !d.openDebt.length && !(d.doctorUnpaid > 0)) ? 'كل حاجة متسجلة ومكتملة في الفترة دي.' : 'الرقم فوق صح على اللي متسجل؛ اللي ناقص بيظهر هنا لحد ما يتظبط.'}
       </p>
     </div>
   `;
@@ -241,10 +261,10 @@ Views.cycle = async function (main) {
       d.stillDue.map(v => [U.fmtDate(v.date), U.esc(d.patName[v.patientId] || ''), money(v.total), money(v.paid), money(v.remaining)]));
     if (kind === 'gross') return cycleRecords('ربح إجمالي', 'الإيراد المحصّل ناقص المصروفات المباشرة على الحالات',
       ['البند', 'المبلغ'], [['إيراد محصّل', money(d.income)], ['− مصروفات مباشرة على الحالات', money(d.direct)], ['= ربح إجمالي', '<b>' + money(d.gross) + '</b>']]);
-    if (kind === 'beforeop') return cycleRecords('ربح العيادة قبل التشغيل', 'الربح الإجمالي ناقص مستحقات الأطباء',
-      ['البند', 'المبلغ'], [['ربح إجمالي', money(d.gross)], ['− مستحقات الأطباء', money(d.dues)], ['= ربح العيادة قبل التشغيل', '<b>' + money(d.beforeOp) + '</b>']]);
-    if (kind === 'net') return cycleRecords('صافي ربح العيادة', 'بعد مستحقات الأطباء ومصروفات التشغيل',
-      ['البند', 'المبلغ'], [['إيراد محصّل', money(d.income)], ['− مصروفات مباشرة', money(d.direct)], ['− مستحقات الأطباء', money(d.dues)], ['− مصروفات تشغيل', money(d.opTotal)], ['= صافي ربح العيادة', '<b>' + money(d.net) + '</b>']]);
+    if (kind === 'beforeop') return cycleRecords('ربح العيادة قبل التشغيل', 'الربح الإجمالي ناقص اللي اتدفع للدكاترة فعلاً',
+      ['البند', 'المبلغ'], [['ربح إجمالي', money(d.gross)], ['− مدفوعات الأطباء (المدفوعة فعلاً)', money(d.doctorPaid)], ['= ربح العيادة قبل التشغيل', '<b>' + money(d.beforeOp) + '</b>']]);
+    if (kind === 'net') return cycleRecords('صافي ربح العيادة', 'بعد اللي اتدفع للدكاترة ومصروفات التشغيل',
+      ['البند', 'المبلغ'], [['إيراد محصّل', money(d.income)], ['− مصروفات مباشرة', money(d.direct)], ['− مدفوعات الأطباء (المدفوعة فعلاً)', money(d.doctorPaid)], ['− مصروفات تشغيل', money(d.opTotal)], ['= صافي ربح العيادة', '<b>' + money(d.net) + '</b>'], ['مستحقات أطباء لسه ما اتدفعتش (مش مخصومة)', money(d.doctorUnpaid)]]);
     if (kind === 'labunpaid') return cycleRecords('معمل متسجل ولسه ما اتدفعش', `${d.labUnpaid.length} حالة`,
       ['التاريخ', 'المريض', 'تكلفة المعمل'], d.labUnpaid.map(v => [U.fmtDate(v.date), U.esc(d.patName[v.patientId] || ''), money(v.labCost)]));
     return null;
@@ -265,11 +285,13 @@ Views.cycle = async function (main) {
         { 'البند': 'إيراد محصّل', 'المبلغ': d.income, 'النسبة': '100%' },
         { 'البند': '− مصروفات مباشرة على الحالات', 'المبلغ': d.direct, 'النسبة': cycPctText(d.direct, d.income) },
         { 'البند': '= ربح إجمالي', 'المبلغ': d.gross, 'النسبة': cycPctText(d.gross, d.income) },
-        { 'البند': '− مستحقات الأطباء', 'المبلغ': d.dues, 'النسبة': cycPctText(d.dues, d.income) },
+        { 'البند': '− مدفوعات الأطباء (المدفوعة فعلاً)', 'المبلغ': d.doctorPaid, 'النسبة': cycPctText(d.doctorPaid, d.income) },
         { 'البند': '= ربح العيادة قبل التشغيل', 'المبلغ': d.beforeOp, 'النسبة': cycPctText(d.beforeOp, d.income) },
         { 'البند': '− مصروفات تشغيل', 'المبلغ': d.opTotal, 'النسبة': cycPctText(d.opTotal, d.income) },
         { 'البند': '= صافي ربح العيادة', 'المبلغ': d.net, 'النسبة': cycPctText(d.net, d.income) },
+        { 'البند': 'مستحقات أطباء لسه ما اتدفعتش (مش مخصومة)', 'المبلغ': d.doctorUnpaid, 'النسبة': cycPctText(d.doctorUnpaid, d.income) },
       ] },
+      { name: 'مستحقات لسه ما اتدفعتش', rows: d.unpaidDocs.map(x => ({ 'الدكتور': x.name, 'المستحق': x.share, 'اتدفع': x.paid, 'لسه مستحق': x.unpaid })) },
     ], `دورة_الحسابات_${from}_${to}.xlsx`);
   });
 };
