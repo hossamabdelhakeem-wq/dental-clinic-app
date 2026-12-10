@@ -86,6 +86,23 @@ function footerFields(totals) {
   return out;
 }
 
+const SUP_BAD = ['اجمالي','الاجمالي','المجموع','مجموع','الخصم','خصم','الضريبه','ضريبه','الصافي','صافي','المدفوع','مدفوع','المتبقي','متبقي','فاتوره','فاتورة','تاريخ','العميل','الجوال','العنوان','المشترك','كاشير','رقم','تليفون','تليف','هاتف','موبايل','اجمالى','address','invoice','total','discount','tax','net','paid','balance','date','cash','tel','mobile','client','customer','supplier','vendor'];
+/* اسم المورد المقروء لازم يبقى اسم فعلي: من غير أرقام ولا رموز، وحروفه أغلب الكلام.
+   أي قراءة مشبهة بترجع فاضي عشان الموظف يكتبه بنفسه بدل ما يتسجل اسم غلط. */
+function plausibleSupplier(s) {
+  const t = String(s || '').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (t.length < 3 || t.length > 60) return '';
+  if (/[0-9\u0660-\u0669]/.test(t)) return '';
+  if (/[|\[\]{}<>_=+*^~`@#$%\\!?\u061B;:،]/.test(t)) return '';
+  const letters = (t.match(/[A-Za-z\u0600-\u06FF]/g) || []).length;
+  const solid = t.replace(/\s/g, '').length;
+  if (!solid || letters / solid < 0.8) return '';
+  const k = nk(t);
+  if (SUP_BAD.some(w => k === w || k.startsWith(w + ' ') || k.endsWith(' ' + w) || k.includes(' ' + w + ' '))) return '';
+  if (!/\s/.test(t) && letters < 5) return '';
+  return t;
+}
+
 function parseInvoice(tokens) {
   const { rows, mh } = clusterRows(tokens);
   const arN = tokens.filter(t => hasAr(t.text)).length, laN = tokens.filter(t => /[A-Za-z]/.test(t.text) && !hasAr(t.text)).length;
@@ -212,6 +229,8 @@ function parseInvoice(tokens) {
   const ff = footerFields(totals);
   ['discount', 'tax', 'net', 'paid', 'remaining'].forEach(k => { out[k] = ff[k] != null ? ff[k] : null; });
   if (ff.gross != null) out.total = ff.gross;
+  out.supplier = plausibleSupplier(out.supplier);
+  out.printedTotal = out.total;
   out.items = items.map(({ _y, ...rest }) => rest);
   out.hasHeader = !!cols;
   return out;
@@ -1146,12 +1165,25 @@ function buildGridResult(gres) {
   if (blankOf(altPicks) < blankOf(picks)) picks = altPicks;
   const items = [];
   rows.forEach((r, i) => {
-    const c = picks[i];
-    if (!c) { if (r.nm && hasLetters(r.nm)) items.push({ name: r.nm, qty: null, unitPrice: null, total: null, conf: 'blank' }); return; }
+    /* إجمالي السطر المطبوع في الفاتورة هو المرجع: لو فيه قراءة للعدد/السعر بتطلع نفس الإجمالي
+       بناخدها، ولو مفيش نعلّم السطر إن حسابه مش مطابق لسطر الفاتورة (مش بنخترع رقم). */
+    const printedT = (r.T && r.T.length) ? r.T[0].v : null;
+    let c = picks[i];
+    if (printedT != null && r.list.length) {
+      const tolT = tolOf(printedT);
+      /* إجمالي السطر لازم يبقى على الأقل قد العدد × السعر؛ أي قراءة أصغر من كده علامة أو خط
+         اتقري كرقم، فمش بنستخدمها كمرجع */
+      const hit = r.list.filter(x => Math.abs(x.t - printedT) <= tolT && solidOf(r, x) && printedT >= r2n(x.q * x.p) - 0.5);
+      if (hit.length) c = hit.slice().sort((a, b) => a.pen - b.pen)[0];
+    }
+    if (!c) { if (r.nm && hasLetters(r.nm)) items.push({ name: r.nm, qty: null, unitPrice: null, total: null, conf: 'blank', lineTotal: printedT }); return; }
     /* السطر يتعتمد بس لو العدد والسعر جايين من أول قراءة للخلية، والإجمالي إما مقروء زي ما هو
        أو حاصل ضربهم بالحساب. أي رقم اتصنّع عشان نطابق الإجمالي يتفرغ ويبان للمراجعة. */
-    if (!solidOf(r, c)) { items.push({ name: r.nm, qty: null, unitPrice: null, total: null, conf: 'blank' }); return; }
-    items.push({ name: r.nm, qty: c.q, unitPrice: c.p, total: c.t, conf: 'ok' });
+    if (!solidOf(r, c)) { items.push({ name: r.nm, qty: null, unitPrice: null, total: null, conf: 'blank', lineTotal: printedT }); return; }
+    const qp = r2n(c.q * c.p);
+    const lineUsable = printedT != null && printedT >= qp - 0.5;
+    const lineOk = !lineUsable || Math.abs(qp - printedT) <= tolOf(printedT);
+    items.push({ name: r.nm, qty: c.q, unitPrice: c.p, total: c.t, conf: lineOk ? 'ok' : 'check', lineTotal: lineUsable ? printedT : null });
   });
   let sum = r2n(items.reduce((s, it) => s + (Number(it.total) || 0), 0));
   /* مفيش أرقام بتتصنّع عشان نطابق الإجمالي: السطر اللي مش واضح بيتفرغ وبيتعلّم للمراجعة */
@@ -1177,7 +1209,7 @@ function buildGridResult(gres) {
   const pendingRows = items.filter(it => it.conf !== 'ok').length;
   const reliable = gross != null && sumCheck && named >= 2 && items.length >= 2 && !partialFooter && footConsistent && pendingRows === 0;
   return {
-    items, total, discount, tax, net, paid, remaining,
+    items, total, discount, tax, net, paid, remaining, printedTotal: gross,
     hasHeader: !!gres.hasHeader, gridOk: true, recoveredRow: recovered, partialFooter,
     sumCheck, sum, gross, roles, reliable, badRows, pendingRows,
   };
@@ -1195,7 +1227,8 @@ async function gridWithMeta(grid, canvas, say) {
   try { meta = parseInvoice(await ocrOnce(stripTableLines(canvas), '6')); } catch (e) { meta = null; }
   const parsed = {
     supplier: meta ? meta.supplier : '', invoiceNo: meta ? meta.invoiceNo : '', date: meta ? meta.date : '',
-    total: grid.reliable === false ? null : grid.total, items: grid.items, rawText: meta ? meta.rawText : '',
+    total: grid.reliable === false ? null : grid.total, printedTotal: grid.printedTotal != null ? grid.printedTotal : null,
+    items: grid.items, rawText: meta ? meta.rawText : '',
     unreliable: grid.reliable === false, sum: grid.sum, gross: grid.gross,
     discount: grid.discount, tax: grid.tax, net: grid.net, paid: grid.paid, remaining: grid.remaining,
     hasHeader: grid.hasHeader, source: 'ocr-grid',
@@ -1364,6 +1397,10 @@ async function saveInvoiceFromReview(data, fileInfo) {
   const discount = Math.max(0, r2n(Number(data.discount) || 0));
   const tax = Math.max(0, r2n(Number(data.tax) || 0));
   const net = Math.max(0, r2n(itemsTotal - discount + tax));
+  /* حماية أخيرة: مجموع الأصناف لازم يساوي إجمالي الفاتورة المطبوع، وإلا مفيش حفظ */
+  if (data.printedGross != null && Math.abs(itemsTotal - Number(data.printedGross)) > 0.5) {
+    U.toast('مجموع الأصناف مش مطابق لإجمالي الفاتورة — مش هينفع الحفظ', 'error'); return null;
+  }
   /* كل الفاتورة بتدخل دين على العيادة؛ مفيش مصروف مدفوع عند الاستيراد. السداد بيتم لاحقًا من شاشة المصروفات بزرار "تم السداد" */
   const paid = 0;
   const remaining = net;
@@ -1544,19 +1581,24 @@ async function openInvoiceReview(ex, fileInfo) {
   const known = new Set(items.map(i => i.nameKey));
   const suppliers = [...new Set(invoices.map(i => i.supplier).filter(Boolean))];
   const defCat = cats.find(c => /مواد|مستلزم/.test(c.name)) || cats[0] || null;
+  const isManual = ex.source === 'manual';
   /* كل سطر متقرأ بيتعرض. السطر اللي فيه رقم مش واضح بييجي فاضي ومتعلّم، مش مليان بتخمين */
-  const rows = ex.items.map(r => ({ name: r.name || '', qty: r.qty ?? null, unitPrice: r.unitPrice ?? null, conf: r.conf || 'ok' }));
-  const flaggedN = rows.filter(r => r.conf !== 'ok').length;
-  const needReview = flaggedN > 0 || ex.unreliable;
+  const rows = ex.items.map(r => ({
+    name: r.name || '', qty: r.qty ?? null, unitPrice: r.unitPrice ?? null,
+    conf: r.conf || 'ok', lineTotal: r.lineTotal != null ? Number(r.lineTotal) : null,
+  }));
+  const paperTotal0 = ex.printedTotal != null ? Number(ex.printedTotal) : (ex.total != null ? Number(ex.total) : null);
+  const supplier0 = plausibleSupplier(ex.supplier || '');
   const ov = U.openModal('مراجعة الفاتورة', `
-    ${needReview ? `<div class="card" style="margin-bottom:10px;border:2px solid #c0392b"><b class="text-bad">${flaggedN > 0 ? flaggedN + ' سطر محتاج منك' : 'الفاتورة محتاجة مراجعة'}.</b><div>${flaggedN > 0 ? 'السطور المعلّمة بالأحمر فيها رقم مش مقروء، فسبتها فاضية بدل ما أحط رقم من عندي — اكتب العدد والسعر بتاعها. باقي السطور متقراية ومظبوطة.' : 'مجموع البنود مش متطابق مع إجمالي الفاتورة، فإجمالي الفاتورة مش هيتحط لحد ما تراجع السطور.'}</div></div>` : ''}
-    ${ex.source === 'manual' ? '' : `<div class="card" style="margin-bottom:10px"><b>اتقرت ${ex.source === 'pdf-text' ? 'من نص الـ PDF' : 'بالـ OCR'}</b> — راجع كل الأصناف والأرقام قبل الحفظ.${ex.hasHeader === false ? ' <span class="text-bad">مفيش ترويسة جدول واضحة، فالقراءة تقريبية.</span>' : ''}${ex.items.filter(r => r.conf === 'ok').length === 0 ? ' <span class="text-bad">القراءة مش واضحة — جرّب صورة أوضح (مستقيمة وبإضاءة كويسة)، أو عدّل/أضف الأصناف يدويًا.</span>' : ''}</div>`}
+    ${isManual ? '' : `<div class="card" style="margin-bottom:10px"><b>اتقرت ${ex.source === 'pdf-text' ? 'من نص الـ PDF' : 'بالـ OCR'}</b> — راجع كل الأصناف والأرقام قبل الحفظ.${ex.hasHeader === false ? ' <span class="text-bad">مفيش ترويسة جدول واضحة، فالقراءة تقريبية.</span>' : ''}</div>`}
+    <div id="rv-block" class="card" style="margin-bottom:10px;border:2px solid #c0392b;display:none"></div>
     <form id="rv-form" class="form-grid">
-      <label>المورد<input name="supplier" class="input" list="rv-suppliers" value="${U.esc(ex.supplier || '')}"></label>
+      <label>المورد <span class="text-bad">*</span><input name="supplier" class="input" list="rv-suppliers" value="${U.esc(supplier0)}" placeholder="اكتب اسم المورد"></label>
       <label>رقم الفاتورة<input name="invoiceNo" class="input" value="${U.esc(ex.invoiceNo || '')}"></label>
       <label>تاريخ الفاتورة<input type="date" name="date" class="input" value="${ex.date || U.todayISO()}"></label>
       <label>الخصم<input type="number" name="discount" id="rv-discount" class="input" min="0" step="any" value="${ex.discount != null ? ex.discount : 0}"></label>
       <label>الضريبة<input type="number" name="tax" id="rv-tax" class="input" min="0" step="any" value="${ex.tax != null ? ex.tax : 0}"></label>
+      ${isManual ? '' : `<label>إجمالي الفاتورة (من الورقة) <span class="text-bad">*</span><input type="number" name="paperTotal" id="rv-paper-total" class="input" min="0" step="any" value="${paperTotal0 != null ? paperTotal0 : ''}" placeholder="اكتب الإجمالي اللي في الفاتورة"></label>`}
       <label>نوع المصروف<select name="categoryId" class="input">${cats.map(c => `<option value="${c.id}" ${defCat && c.id === defCat.id ? 'selected' : ''}>${U.esc(c.name)}</option>`).join('')}</select></label>
     </form>
     <datalist id="rv-suppliers">${suppliers.map(s => `<option value="${U.esc(s)}">`).join('')}</datalist>
@@ -1565,33 +1607,75 @@ async function openInvoiceReview(ex, fileInfo) {
     <p><button type="button" class="btn btn-sm" id="rv-add">+ إضافة سطر</button></p>
     <div id="rv-sum" class="visit-totals"></div>
     ${ex.rawText ? `<details style="margin-top:10px"><summary class="muted-sm" style="cursor:pointer">النص اللي اتقرا من الملف</summary><pre style="white-space:pre-wrap;direction:rtl;font-size:12px;max-height:180px;overflow:auto">${U.esc(ex.rawText)}</pre></details>` : ''}`,
-    '<button class="btn btn-secondary" data-close>إلغاء</button><button class="btn btn-primary" id="rv-save">حفظ وإضافة للمخزون</button>', { wide: true });
-  const tb = ov.querySelector('#rv-tbody'), sum = ov.querySelector('#rv-sum');
+    '<button class="btn btn-secondary" data-close>إلغاء</button><button class="btn btn-primary" id="rv-save" disabled>حفظ وإضافة للمخزون</button>', { wide: true });
+  const tb = ov.querySelector('#rv-tbody'), sum = ov.querySelector('#rv-sum'), blockEl = ov.querySelector('#rv-block');
   const discEl = ov.querySelector('#rv-discount'), taxEl = ov.querySelector('#rv-tax');
+  const totalEl = ov.querySelector('#rv-paper-total');
+  const supplierEl = ov.querySelector('[name="supplier"]');
+  const saveBtn = ov.querySelector('#rv-save');
+  const st = { blocked: true };
+  const rowSum = (r) => (Number(r.qty) > 0 && r.unitPrice != null && r.unitPrice !== '') ? r2n(Number(r.qty) * Number(r.unitPrice)) : null;
   const calc = () => {
-    const tot = rows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.unitPrice) || 0), 0);
-    const net = Math.max(0, r2n(tot - (Number(discEl.value) || 0) + (Number(taxEl.value) || 0)));
-    const diff = ex.total != null ? r2n(tot - ex.total) : 0;
-    sum.innerHTML = `<div>إجمالي الأصناف: <b>${U.money(r2n(tot))}</b></div>
-      <div>الصافي بعد الخصم والضريبة: <b>${U.money(net)}</b> — هيتسجل دين على العيادة في المصروفات</div>
-      <div class="muted-sm">مفيش مصروف مدفوع هيتسجل دلوقتي. لما تسدد المورد، افتح المصروفات ودوس "تم السداد" على الدين فيتحول لمصروف.</div>
-      ${ex.total != null && Math.abs(diff) > 0.5 ? `<div class="text-bad">إجمالي الفاتورة المقروء ${U.money(ex.total)} — فرق ${U.money(diff)} عن إجمالي الأصناف، راجع الأسطر</div>` : ''}
-      ${ex.total == null ? `<div class="text-bad">إجمالي الفاتورة لسه محتاج تصحيحك: مفيش إجمالي متأكد لحد ما السطور تتظبط وتتطابق</div>` : ''}`;
+    const tot = r2n(rows.reduce((s, r) => { const v = rowSum(r); return s + (v || 0); }, 0));
+    const disc = Number(discEl.value) || 0, tax = Number(taxEl.value) || 0;
+    const net = Math.max(0, r2n(tot - disc + tax));
+    const paperTotal = (totalEl && totalEl.value !== '') ? Number(totalEl.value) : null;
+    const reasons = [];
+    const sup = String(supplierEl.value || '').trim();
+    if (!plausibleSupplier(sup)) reasons.push('اسم المورد مطلوب — الحقل فاضي أو مش مقروء من الفاتورة، اكتبه بنفسك.');
+    const gap = (paperTotal != null) ? r2n(tot - paperTotal) : null;
+    if (!isManual) {
+      if (paperTotal == null) reasons.push('مفيش إجمالي مقروء للفاتورة — اكتب إجمالي الفاتورة من الورقة عشان نتأكد إن مجموع الأصناف مظبوط.');
+      else if (Math.abs(gap) > 0.5) {
+        reasons.push(`مجموع الأصناف ${U.money(tot)}، وإجمالي الفاتورة ${U.money(paperTotal)} — فرق ${U.money(Math.abs(gap))}.`);
+      }
+    }
+    /* السطر اللي حسابه (عدد × سعر) مش مساوي إجمالي السطر المطبوع في الفاتورة */
+    let rowBad = 0;
+    rows.forEach((r, i) => {
+      const v = rowSum(r);
+      if (v == null || r.lineTotal == null) return;
+      const d = r2n(v - r.lineTotal);
+      if (Math.abs(d) <= 0.5) return;
+      rowBad++;
+      reasons.push(`السطر ${i + 1} (${r.name}): ${Number(r.qty)} × ${Number(r.unitPrice)} = ${U.money(v)}، وإجمالي السطر في الفاتورة ${U.money(r.lineTotal)} — فرق ${U.money(Math.abs(d))}.`);
+    });
+    if (!isManual && gap != null && Math.abs(gap) > 0.5 && !rowBad) {
+      reasons.push('الفرق مش جاي من سطر واحد بعينه — يعني رقم في سطر منهم اتقرا غلط. قارن كل سطر بالورقة.');
+    }
+    st.blocked = reasons.length > 0;
+    blockEl.style.display = st.blocked ? '' : 'none';
+    blockEl.innerHTML = st.blocked ? `<b class="text-bad">مش هينفع تحفظ الفاتورة كده:</b><ul style="margin:6px 0 0;padding-inline-start:18px">${reasons.map(x => `<li>${U.esc(x)}</li>`).join('')}</ul>` : '';
+    saveBtn.disabled = st.blocked;
+    saveBtn.title = st.blocked ? 'ظبط الأرقام الأول' : '';
+    sum.innerHTML = `<div>إجمالي الأصناف: <b>${U.money(tot)}</b></div>
+      <div>الصافي بعد الخصم والضريبة: <b>${U.money(net)}</b> — ده اللي هيتسجل دين على العيادة في المصروفات</div>
+      ${paperTotal != null && Math.abs(gap) <= 0.5 ? `<div class="muted-sm">مجموع الأصناف مطابق لإجمالي الفاتورة (${U.money(paperTotal)}).</div>` : ''}
+      <div class="muted-sm">مفيش مصروف مدفوع هيتسجل دلوقتي. لما تسدد المورد، افتح المصروفات ودوس "تم السداد" على الدين فيتحول لمصروف.</div>`;
     rows.forEach((r, i) => {
       const c = tb.querySelector(`[data-tot="${i}"]`);
       if (!c) return;
-      const filled = Number(r.qty) > 0 && r.unitPrice != null && r.unitPrice !== '';
-      c.textContent = filled ? U.money(r2n(Number(r.qty) * Number(r.unitPrice))) : '—';
+      const v = rowSum(r);
+      c.textContent = v == null ? '—' : U.money(v);
+    });
+    tb.querySelectorAll('[data-flag]').forEach(el => {
+      const r = rows[+el.dataset.flag]; const v = rowSum(r);
+      const bad = v != null && r.lineTotal != null && Math.abs(v - r.lineTotal) > 0.5;
+      el.textContent = bad ? `⚠️ فرق ${U.money(Math.abs(r2n(v - r.lineTotal)))}` : (v == null ? '⚠️' : '');
+      el.title = bad ? `إجمالي السطر في الفاتورة ${U.money(r.lineTotal)}` : (v == null ? 'السطر ده فيه رقم مش واضح — اكتبه بنفسك' : '');
     });
   };
   const render = () => {
-    tb.innerHTML = rows.map((r, i) => { const need = !(Number(r.qty) > 0 && r.unitPrice != null && r.unitPrice !== ''); return `<tr class="${need ? 'row-warn' : ''}" ${need ? 'title="السطر ده فيه رقم مش واضح — اكتبه بنفسك"' : ''}>
+    tb.innerHTML = rows.map((r, i) => {
+      const need = rowSum(r) == null;
+      return `<tr class="${need ? 'row-warn' : ''}">
       <td><input class="input input-sm" data-f="name" data-i="${i}" list="rv-items" value="${U.esc(r.name)}"></td>
       <td><input class="input input-sm" type="number" step="any" min="0" data-f="qty" data-i="${i}" value="${r.qty ?? ''}" style="width:90px"></td>
       <td><input class="input input-sm" type="number" step="any" min="0" data-f="unitPrice" data-i="${i}" value="${r.unitPrice ?? ''}" style="width:110px"></td>
       <td data-tot="${i}"></td>
-      <td>${!(Number(r.qty) > 0 && r.unitPrice != null && r.unitPrice !== '') ? '<span title="السطر ده فيه رقم مش واضح — اكتبه بنفسك">⚠️</span>' : ''} <span class="tag" data-badge="${i}">${known.has(itemKey(r.name)) ? 'موجود' : 'جديد'}</span></td>
-      <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td></tr>`; }).join('') || '<tr><td colspan="6" class="empty-cell">مفيش أسطر</td></tr>';
+      <td><span data-flag="${i}"></span> <span class="tag" data-badge="${i}">${known.has(itemKey(r.name)) ? 'موجود' : 'جديد'}</span></td>
+      <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td></tr>`;
+    }).join('') || '<tr><td colspan="6" class="empty-cell">مفيش أسطر</td></tr>';
     tb.querySelectorAll('[data-f]').forEach(inp => inp.addEventListener('input', () => {
       const r = rows[+inp.dataset.i]; const f = inp.dataset.f; r[f] = f === 'name' ? inp.value : inp.value === '' ? '' : Number(inp.value);
       if (f === 'name') { const b = tb.querySelector(`[data-badge="${inp.dataset.i}"]`); if (b) b.textContent = known.has(itemKey(inp.value)) ? 'موجود' : 'جديد'; }
@@ -1603,22 +1687,29 @@ async function openInvoiceReview(ex, fileInfo) {
   render();
   discEl.addEventListener('input', calc);
   taxEl.addEventListener('input', calc);
-  ov.querySelector('#rv-add').addEventListener('click', () => { rows.push({ name: '', qty: 1, unitPrice: 0, conf: 'ok' }); render(); });
-  ov.querySelector('#rv-save').addEventListener('click', async () => {
+  if (totalEl) totalEl.addEventListener('input', calc);
+  supplierEl.addEventListener('input', calc);
+  ov.querySelector('#rv-add').addEventListener('click', () => { rows.push({ name: '', qty: 1, unitPrice: 0, conf: 'ok', lineTotal: null }); render(); });
+  saveBtn.addEventListener('click', async () => {
     const f = Object.fromEntries(new FormData(ov.querySelector('#rv-form')).entries());
+    const sup = plausibleSupplier(f.supplier);
+    if (!sup) { U.toast('اكتب اسم المورد الأول', 'error'); return; }
+    if (st.blocked) { U.toast('فيه أرقام مش متطابقة — ظبطها قبل الحفظ', 'error'); return; }
     const good = rows.filter(r => String(r.name).trim() && Number(r.qty) > 0);
     if (!good.length) { U.toast('لازم صنف واحد على الأقل بعدد أكبر من صفر', 'error'); return; }
     const missingN = rows.filter(r => String(r.name).trim() && !(Number(r.qty) > 0)).length;
     if (missingN && !(await U.confirm(`فيه ${missingN} سطر لسه من غير عدد (المعلّم بالأحمر). لو كمّلت هيتجاهلهم — ترجع تكتبهم؟`))) return;
     if (!f.date) { U.toast('اكتب تاريخ الفاتورة', 'error'); return; }
-    if (f.invoiceNo.trim() && invoices.some(i => i.invoiceNo === f.invoiceNo.trim() && (i.supplier || '') === f.supplier.trim())
+    if (f.invoiceNo.trim() && invoices.some(i => i.invoiceNo === f.invoiceNo.trim() && (i.supplier || '') === sup)
         && !(await U.confirm('فيه فاتورة بنفس رقم المورد ده متسجلة قبل كده. تحفظها برضه (هتتضاف الكميات تاني)؟'))) return;
     const tot = r2n(good.reduce((s, r) => s + Number(r.qty) * Number(r.unitPrice || 0), 0));
-    const dup = invoices.find(i => itemKey(i.supplier || '') === itemKey(f.supplier.trim()) && i.date === f.date && i.items.length === good.length
+    const dup = invoices.find(i => itemKey(i.supplier || '') === itemKey(sup) && i.date === f.date && i.items.length === good.length
       && Math.abs(Number(i.computedTotal != null ? i.computedTotal : i.total) - tot) < 0.5);
     if (dup && !(await U.confirm('فاتورة مطابقة (نفس المورد والتاريخ والإجمالي وعدد الأصناف) متسجلة قبل كده — غالبًا نفس الفاتورة بتترفع مرتين. تحفظها برضه؟'))) return;
-    const btn = ov.querySelector('#rv-save'); btn.disabled = true;
-    const res = await saveInvoiceFromReview({ supplier: f.supplier, invoiceNo: f.invoiceNo, date: f.date, items: good, discount: f.discount, tax: f.tax, categoryId: f.categoryId, source: ex.source }, fileInfo);
+    const paperTotal = (totalEl && totalEl.value !== '') ? Number(totalEl.value) : null;
+    saveBtn.disabled = true;
+    const res = await saveInvoiceFromReview({ supplier: sup, invoiceNo: f.invoiceNo, date: f.date, items: good, discount: f.discount, tax: f.tax, categoryId: f.categoryId, source: ex.source, printedGross: paperTotal }, fileInfo);
+    if (!res) { saveBtn.disabled = false; calc(); return; }
     const parts = [`تمت إضافة ${good.length} صنف للمخزون`];
     if (res.remaining > 0) parts.push(`وتسجيل دين ${U.money(res.remaining)} في المصروفات`);
     U.toast(parts.join(' '));
