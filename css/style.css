@@ -492,3 +492,27 @@ input[type=checkbox], input[type=radio] { accent-color: var(--navy); width: 16px
 .gate-choice { display:flex; gap:8px; margin:6px 0 10px; flex-wrap:wrap; }
 .gate-opt { border:1px solid var(--border); background:#fff; color:var(--navy); border-radius:9px; padding:8px 18px; font-weight:700; font-size:13px; cursor:pointer; font-family:inherit; }
 .gate-opt.on { background:var(--navy); color:#fff; border-color:var(--navy); }
+
+/* ===== دورة الحسابات ===== */
+.cyc-seg { display:inline-flex; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.cyc-seg button { border:0; background:#fff; padding:8px 12px; font-size:12.5px; cursor:pointer; color:#33415c; }
+.cyc-seg button.active { background:var(--navy); color:#fff; font-weight:700; }
+.cyc-bar { display:flex; height:30px; border-radius:8px; overflow:hidden; margin:4px 0 12px; }
+.cyc-bar span { display:flex; align-items:center; justify-content:center; font-size:11px; color:#fff; font-weight:700; }
+.cyc-legend { display:flex; gap:16px; flex-wrap:wrap; font-size:11.5px; color:var(--muted); }
+.cyc-legend i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-inline-end:5px; }
+.cyc-stack { background:#fff; border:1px solid var(--border); border-radius:14px; overflow:hidden; }
+.cyc-row { display:grid; grid-template-columns:1fr 150px 90px; gap:14px; align-items:center; padding:13px 20px; border-bottom:1px solid #f0f3f8; cursor:pointer; }
+.cyc-row:last-child { border-bottom:0; }
+.cyc-row:hover { background:#f8fafd; }
+.cyc-row .lbl { font-size:13.5px; color:#33415c; font-weight:600; }
+.cyc-row .sub { font-size:11.5px; color:var(--muted); margin-top:3px; }
+.cyc-row .amt { font-size:14.5px; font-weight:800; color:var(--navy); text-align:left; }
+.cyc-row .pc { font-size:13px; font-weight:800; color:var(--navy); text-align:left; }
+.cyc-row.minus { background:#fcfcfd; }
+.cyc-row.total { background:#f6f8fc; }
+.cyc-row.grand { background:#eef4ff; }
+.cyc-row.grand .lbl, .cyc-row.grand .amt, .cyc-row.grand .pc { font-size:15px; }
+.cyc-row .op { color:var(--muted); font-weight:800; margin-inline-end:6px; }
+.cyc-row .amt.neg, .cyc-row .pc.neg { color:var(--bad); }
+.cyc-row .amt.pos, .cyc-row .pc.pos { color:var(--good); }
