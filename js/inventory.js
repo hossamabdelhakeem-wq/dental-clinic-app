@@ -750,6 +750,48 @@ async function ocrLinesG(w, canvas, psm, whitelist) {
   return out;
 }
 let GRID_ERR = '';
+/* الحبر الملوّن (قلم أحمر/أزرق) = كتابة إيد. المطبوع في الفواتير أسود، فالتشبّع اللوني
+   بيفرّق بينهم — ومن غير التفريق ده رقم القلم بيتقري كإنه رقم مطبوع في خانة الخصم. */
+function handBlobsG(canvas) {
+  const W = canvas.width, H = canvas.height;
+  let im;
+  try { im = canvas.getContext('2d').getImageData(0, 0, W, H).data; } catch (e) { return []; }
+  const step = 2, gw = Math.ceil(W / step), gh = Math.ceil(H / step);
+  const m = new Uint8Array(gw * gh);
+  for (let y = 0; y < H; y += step) {
+    const row = (y / step) | 0;
+    for (let x = 0; x < W; x += step) {
+      const k = (y * W + x) * 4, r = im[k], g = im[k + 1], b = im[k + 2];
+      const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      if (mx < 70) continue;
+      if (mx - mn < 45) continue;
+      m[row * gw + ((x / step) | 0)] = 1;
+    }
+  }
+  const seen = new Uint8Array(gw * gh), out = [], stack = [];
+  for (let i = 0; i < gw * gh; i++) {
+    if (!m[i] || seen[i]) continue;
+    stack.length = 0; stack.push(i); seen[i] = 1;
+    let n = 0, x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1;
+    while (stack.length) {
+      const c = stack.pop(), cx = c % gw, cy = (c / gw) | 0;
+      n++;
+      if (cx < x0) x0 = cx; if (cx > x1) x1 = cx;
+      if (cy < y0) y0 = cy; if (cy > y1) y1 = cy;
+      for (const d of [c - 1, c + 1, c - gw, c + gw]) {
+        if (d < 0 || d >= gw * gh || seen[d] || !m[d]) continue;
+        if (Math.abs((d % gw) - cx) > 1) continue;
+        seen[d] = 1; stack.push(d);
+      }
+    }
+    if (n < 30) continue;
+    const bw = (x1 - x0 + 1) * step, bh = (y1 - y0 + 1) * step;
+    if (bw > 240 || bh > 140) continue;
+    out.push({ x0: x0 * step, x1: (x1 + 1) * step, y0: y0 * step, y1: (y1 + 1) * step, cells: n });
+  }
+  return out;
+}
 async function ocrGridInvoice(canvas, onProgress) {
   GRID_ERR = '';
   const say = (t) => { if (onProgress) onProgress(t); };
@@ -1202,6 +1244,11 @@ async function ocrGridInvoice(canvas, onProgress) {
       footerLines.push({ y: (a + b) / 2, a, b, words: best.ws });
     }
   }
+  const hb = handBlobsG(canvas);
+  const onHand = (w2) => {
+    const yy = w2.y || 0;
+    return hb.some(b => w2.x1 > b.x0 - 3 && w2.x0 < b.x1 + 3 && yy > b.y0 - 12 && yy < b.y1 + 12);
+  };
   const footer = {};
   for (const fl of footerLines) {
     const words = fl.words.filter(wd => wd.text.replace(/[\u200e\u200f]/g, '').replace(/^[|. ]+|[|. ]+$/g, '')).sort((a, b) => a.x0 - b.x0);
@@ -1214,18 +1261,48 @@ async function ocrGridInvoice(canvas, onProgress) {
       if (footer[key] != null) continue;
       for (const wd of words) {
         if (!GRID_FOOT_LABELS[key].some(l2 => lblClose(wd.text, l2) && fuzzyInG(wd.text, [l2]))) continue;
-        const lefts = words.filter(w2 => w2.x1 <= wd.x0 + 3 && numTokenG(w2.text) !== null && !isLabel(w2) && sameLine(w2, wd)).sort((a, b) => b.x1 - a.x1);
+        const lefts = words.filter(w2 => w2.x1 <= wd.x0 + 3 && numTokenG(w2.text) !== null && !isLabel(w2) && !onHand(w2) && sameLine(w2, wd)).sort((a, b) => b.x1 - a.x1);
         if (lefts.length) { footer[key] = numTokenG(lefts[0].text); break; }
         const rightEdge = Math.max(0, ...words.filter(w2 => w2.x1 <= wd.x0 + 3 && isLabel(w2)).map(w2 => w2.x1));
-        if (wd.x0 - rightEdge > 12) {
+        const handBox = hb.some(b => wd.x0 > b.x0 - 3 && rightEdge < b.x1 + 3 && fl.b > b.y0 - 6 && fl.a < b.y1 + 6);
+        if (wd.x0 - rightEdge > 12 && !handBox) {
           const v = numTokenG(await ocrTextG(w, cropG(canvas, rightEdge, wd.x0, fl.a, fl.b, 3), 7, GRID_DIG));
           if (v !== null) { footer[key] = v; break; }
         }
       }
     }
   }
+  /* لو ليبلات التذييل المطبوعة اتقريت مشوّشة (الخصم بتتقري "الحصم"، الضريبة "الصاقى")
+     الأرقام بتضيع. كل سطر تذييل فيه ليبل وقيمته يمين وشمال، فبنقرا القيم بالموقع:
+     اليمين = الإجمالي/الضريبة/المدفوع، والشمال = الخصم/الصافي/المتبقي. */
+  const footerPos = (function () {
+    const ls = footerLines.slice(0, 3);
+    if (ls.length < 3) return null;
+    const R = [], L = [];
+    for (const fl of ls) {
+      const nums = fl.words.filter(w2 => numTokenG(w2.text) !== null && !onHand(w2)).sort((a, b) => a.x0 - b.x0);
+      if (!nums.length) { R.push(null); L.push(null); continue; }
+      R.push(numTokenG(nums[nums.length - 1].text));
+      L.push(nums.length >= 2 ? numTokenG(nums[0].text) : null);
+    }
+    return { gross: R[0], tax: R[1], paid: R[2], discount: L[0], net: L[1], remaining: L[2] };
+  })();
+  /* كتابة الإيد بتتقال كملاحظة للمراجعة بس — مش بتتحط في أي خانة فلوس */
+  let handNote = '';
+  try {
+    const hn = [];
+    const topY = table.length ? table[0][0] : 0;
+    for (const b of hb) {
+      if (b.y1 > topY - 4) continue;
+      const t2 = await ocrTextG(w, cropG(canvas, Math.max(0, b.x0 - 6), Math.min(W, b.x1 + 6), Math.max(0, b.y0 - 6), Math.min(H, b.y1 + 6), 3), 7, GRID_DIG);
+      const v = numTokenG(t2);
+      if (v != null && v >= 100) hn.push(v);
+    }
+    if (hn.length) handNote = '[كتابة إيد على الفاتورة (مش مطبوع) اتقريت تقريبًا: ' + hn.join(' / ') + ' — راجعها بنفسك]';
+    else if (hb.length) handNote = '[فيه كتابة إيد على الفاتورة (مش مطبوع) — راجع الخصم والإجمالي بنفسك]';
+  } catch (e) { handNote = ''; }
   return {
-    hasHeader, colmap, ncols, roles: null, footer, grid, footerLines, tableBottom, W,
+    hasHeader, colmap, ncols, roles: null, footer, footerPos, handNote, grid, footerLines, tableBottom, W,
     dbg: { bands: bands.length, fb: fbBands.length, stopped, stopWhy: stopWhy || '', md: Math.round(md), seps: bands.map(b => (b.seps || []).length),
       fwords: footerLines.map(fl => ({ a: Math.round(fl.a), b: Math.round(fl.b), w: fl.words.map(w2 => [w2.text, Math.round(w2.x0), Math.round(w2.x1), Math.round(w2.y), Math.round(w2.h || 0)]) })),
       bounds: bands.map(b => [Math.round(b.y0), Math.round(b.y1)].concat(boundsAt(b).map(x => Math.round(x)))) },
@@ -1429,10 +1506,31 @@ function buildGridResult(gres) {
     const lineOk = !lineUsable || Math.abs(qp - printedT) <= tolOf(printedT);
     items.push({ name: r.nm, qty: c.q, unitPrice: c.p, total: c.t, conf: lineOk ? 'ok' : 'check', lineTotal: lineUsable ? printedT : null });
   });
+  /* سطر مفيهوش ولا رقم مقروء ومفيش له إجمالي مطبوع محترم = مش صنف (زي رقم من كتابة الإيد فوق الجدول) */
+  for (let i2 = items.length - 1; i2 >= 0; i2--) {
+    const it2 = items[i2];
+    if (it2.qty == null && it2.unitPrice == null && it2.total == null && (it2.lineTotal == null || Number(it2.lineTotal) < 10)) items.splice(i2, 1);
+  }
   let sum = r2n(items.reduce((s, it) => s + (Number(it.total) || 0), 0));
   /* مفيش أرقام بتتصنّع عشان نطابق الإجمالي: السطر اللي مش واضح بيتفرغ وبيتعلّم للمراجعة */
   const recovered = false;
-  const f = gres.footer || {};
+  const f = Object.assign({}, gres.footer || {});
+  /* القيم بالموقع مقبولة بس لو الإجمالي يساوي مجموع البنود والحساب متسق، وإلا بنسيبها فاضية */
+  (function () {
+    const pos = gres.footerPos;
+    if (!pos || pos.gross == null || pos.net == null) return;
+    if (Math.abs(pos.gross - sum) > Math.max(0.5, pos.gross * 0.002)) return;
+    /* الخصم لازم يكمّل حساب المطبوع: الإجمالي - الخصم + الضريبة = الصافي */
+    const dExp = r2n(pos.gross + (pos.tax || 0) - pos.net);
+    const disc = (pos.discount != null && Math.abs(pos.discount - dExp) <= 1) ? pos.discount : null;
+    if (Math.abs(pos.gross - (disc || 0) + (pos.tax || 0) - pos.net) > 1) return;
+    if (pos.paid != null && pos.remaining != null && Math.abs(pos.net - pos.paid - pos.remaining) > 1) return;
+    pos.discount = disc;
+    for (const k of ['gross', 'discount', 'tax', 'net', 'paid', 'remaining']) if (f[k] == null && pos[k] != null) f[k] = pos[k];
+  })();
+  /* رقم في خانة الخصم ميكمّلش حساب المطبوع (قلم، أو قراءة غلط) بيتشال — الفلوس مبتتاخدش من رقم مش متسق */
+  if (f.gross != null && f.net != null && f.discount != null && Math.abs(f.gross - f.discount + (f.tax || 0) - f.net) > 1) f.discount = null;
+  if (gross == null && f.gross != null) gross = f.gross;
   const total = gross != null ? gross : (sum || null);
   let discount = f.discount != null ? f.discount : null;
   const tax = f.tax != null ? f.tax : null;
@@ -1443,7 +1541,7 @@ function buildGridResult(gres) {
   if (discount == null && gross != null && net != null && gross + (tax || 0) > net) discount = r2n(gross + (tax || 0) - net);
   if (remaining == null && net != null && paid != null) remaining = r2n(net - paid);
   if (paid == null && net != null && remaining != null) paid = r2n(net - remaining);
-  const partialFooter = gross != null && (discount == null || net == null);
+  const partialFooter = gross == null || net == null;
   const tolSum = gross != null ? Math.max(0.5, gross * 0.002) : 0;
   const sumCheck = gross != null && Math.abs(sum - gross) <= tolSum;
   const badRows = items.filter(it => !(Number(it.qty) > 0) || Math.abs(Number(it.qty) * Number(it.unitPrice || 0) - Number(it.total || 0)) > 0.5).length;
@@ -1454,7 +1552,7 @@ function buildGridResult(gres) {
   const reliable = gross != null && sumCheck && named >= 2 && items.length >= 2 && !partialFooter && footConsistent && pendingRows === 0;
   return {
     items, total, discount, tax, net, paid, remaining, printedTotal: gross,
-    hasHeader: !!gres.hasHeader, gridOk: true, recoveredRow: recovered, partialFooter,
+    hasHeader: !!gres.hasHeader, gridOk: true, recoveredRow: recovered, partialFooter, handNote: gres.handNote || '',
     sumCheck, sum, gross, roles, reliable, badRows, pendingRows,
   };
 }
@@ -1481,6 +1579,7 @@ async function gridWithMeta(grid, canvas, say) {
     if (parsed.unreliable && (k === 'total' || k === 'net')) return;
     if (parsed[k] == null && meta[k] != null) parsed[k] = meta[k];
   });
+  if (grid.handNote) parsed.rawText = (parsed.rawText ? parsed.rawText + '\n' : '') + grid.handNote;
   if (grid.partialFooter) parsed.rawText = (parsed.rawText ? parsed.rawText + '\n' : '') + '[تنبيه: تذييل الفاتورة اتقرا جزئيًا — راجع الإجمالي والخصم]';
   if (parsed.unreliable) parsed.rawText = (parsed.rawText ? parsed.rawText + '\n' : '') + '[تنبيه: مجموع البنود مش متطابق مع إجمالي الفاتورة — القراءة دي مش موثوقة]';
   return parsed;
