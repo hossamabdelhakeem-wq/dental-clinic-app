@@ -271,21 +271,25 @@ async function getOcrWorker(onProgress) {
   });
   return OCR_WORKER;
 }
-/* تصحيح ميلان الصورة (±3°) بأكبر تباين في مجموع الصفوف الغامقة */
+/* تصحيح ميلان الصورة: بنلفّ الصورة بزوايا مختلفة ونقيس حِدّة "بروفايل الصفوف"
+   (مجموع الفروق المربعة بين الصفوف) — الخطوط الأفقية للجدول بتطلع أحدّ ما يمكن عند الزاوية الصح.
+   المدى ±6° لأن صور الموبايل بتتلف لحد ٥ درجات. */
 function deskewCanvas(src) {
-  const sw = 700, sc = sw / src.width, sh = Math.round(src.height * sc);
+  const sw = 900, sc = sw / src.width, sh = Math.max(1, Math.round(src.height * sc));
   const small = document.createElement('canvas'); small.width = sw; small.height = sh;
   const sctx = small.getContext('2d'); sctx.fillStyle = '#fff'; sctx.fillRect(0, 0, sw, sh); sctx.drawImage(src, 0, 0, sw, sh);
-  const score = (deg) => {
+  const profAt = (deg) => {
     const c = document.createElement('canvas'); c.width = sw; c.height = sh; const x = c.getContext('2d');
     x.fillStyle = '#fff'; x.fillRect(0, 0, sw, sh); x.translate(sw / 2, sh / 2); x.rotate(deg * Math.PI / 180); x.drawImage(small, -sw / 2, -sh / 2);
     const d = x.getImageData(0, 0, sw, sh).data; const rows = new Float64Array(sh);
     for (let y = 0; y < sh; y++) { let n = 0; for (let i = 0; i < sw; i++) if (d[(y * sw + i) * 4] < 140) n++; rows[y] = n; }
-    let mean = 0; rows.forEach(v => mean += v); mean /= sh; let v2 = 0; rows.forEach(v => v2 += (v - mean) ** 2); return v2;
+    return rows;
   };
-  let best = 0, bs = score(0);
-  for (let a = -3; a <= 3; a += 0.5) { if (a === 0) continue; const sc2 = score(a); if (sc2 > bs * 1.25) { bs = sc2; best = a; } }
-  if (!best) return src;
+  const sharp = (rows) => { let s = 0; for (let y = 1; y < rows.length; y++) { const dv = rows[y] - rows[y - 1]; s += dv * dv; } return s; };
+  let best = 0, bs = sharp(profAt(0));
+  for (let a = -6; a <= 6.001; a += 1) { if (!a) continue; const s2 = sharp(profAt(a)); if (s2 > bs) { bs = s2; best = a; } }
+  if (best) { for (let a = best - 0.75; a <= best + 0.7501; a += 0.25) { const s2 = sharp(profAt(a)); if (s2 > bs) { bs = s2; best = a; } } }
+  if (Math.abs(best) < 0.25) return src;
   const c = document.createElement('canvas'); c.width = src.width; c.height = src.height; const x = c.getContext('2d');
   x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.translate(c.width / 2, c.height / 2); x.rotate(best * Math.PI / 180); x.drawImage(src, -c.width / 2, -c.height / 2);
   return c;
@@ -297,6 +301,50 @@ async function blobToCanvas(blob) {
   const c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
   const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(bmp, 0, 0, c.width, c.height);
   return deskewCanvas(c);
+}
+/* بنقصّ على الورقة نفسها الأول: خلفية الصورة الغامقة بتطلّع خطوط كاذبة بعرض الصورة كلها،
+   ومكتشف الجدول بيختارها بدل جدول الفاتورة، فالقراءة كلها بتفشل. */
+function paperCropG(src) {
+  const W = src.width, H = src.height;
+  const sw = 200, sc = sw / W, sh = Math.max(1, Math.round(H * sc));
+  const small = document.createElement('canvas'); small.width = sw; small.height = sh;
+  const sctx = small.getContext('2d'); sctx.drawImage(src, 0, 0, sw, sh);
+  const im = sctx.getImageData(0, 0, sw, sh).data;
+  const lum = new Float64Array(sw * sh);
+  for (let i = 0; i < sw * sh; i++) lum[i] = im[i * 4];
+  const sorted = Array.from(lum).sort((a, b) => a - b);
+  const p85 = sorted[Math.floor(sorted.length * 0.85)] || 255;
+  const thr = p85 * 0.55;
+  /* أكبر كتلة فاتحة متصلة = الورقة. الخلفية الغامقة والصورة اللي حواليها مابيدخلوش. */
+  const seen = new Uint8Array(sw * sh);
+  let best = null;
+  const stack = new Int32Array(sw * sh);
+  for (let s0 = 0; s0 < sw * sh; s0++) {
+    if (seen[s0] || lum[s0] < thr) continue;
+    let sp = 0; stack[sp++] = s0; seen[s0] = 1;
+    let n = 0, x0 = sw, x1 = -1, y0 = sh, y1 = -1;
+    while (sp) {
+      const q = stack[--sp]; n++;
+      const qx = q % sw, qy = (q - qx) / sw;
+      if (qx < x0) x0 = qx; if (qx > x1) x1 = qx;
+      if (qy < y0) y0 = qy; if (qy > y1) y1 = qy;
+      if (qx > 0 && !seen[q - 1] && lum[q - 1] >= thr) { seen[q - 1] = 1; stack[sp++] = q - 1; }
+      if (qx < sw - 1 && !seen[q + 1] && lum[q + 1] >= thr) { seen[q + 1] = 1; stack[sp++] = q + 1; }
+      if (qy > 0 && !seen[q - sw] && lum[q - sw] >= thr) { seen[q - sw] = 1; stack[sp++] = q - sw; }
+      if (qy < sh - 1 && !seen[q + sw] && lum[q + sw] >= thr) { seen[q + sw] = 1; stack[sp++] = q + sw; }
+    }
+    if (!best || n > best.n) best = { n, x0, x1, y0, y1 };
+  }
+  if (!best) return src;
+  const kx = W / sw, ky = H / sh;
+  const xa = Math.max(0, Math.round(best.x0 * kx) - 3), xb = Math.min(W, Math.round((best.x1 + 1) * kx) + 3);
+  const ya = Math.max(0, Math.round(best.y0 * ky) - 3), yb = Math.min(H, Math.round((best.y1 + 1) * ky) + 3);
+  if (xb - xa < W * 0.3 || yb - ya < H * 0.3) return src;
+  if (xa <= 2 && ya <= 2 && xb >= W - 2 && yb >= H - 2) return src;
+  const c = document.createElement('canvas'); c.width = xb - xa; c.height = yb - ya;
+  const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(src, xa, ya, c.width, c.height, 0, 0, c.width, c.height);
+  return c;
 }
 const cleanTok = (t) => String(t).replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '').trim();
 /* بنشيل خطوط الجدول (خطوط طويلة) لأنها بتبوّظ قراءة الأرقام والكلمات */
@@ -315,7 +363,7 @@ function stripTableLines(src) {
    بدل قراءة الصورة كلها كلمات متناثرة: بنلاقي خطوط الجدول نفسها، نقصّ كل خلية لوحدها،
    ونقرا الأعمدة الرقمية بحروف مسموحة أرقام بس. بعد القراءة بنستخدم حساب الفاتورة
    (العدد × السعر = إجمالي السطر، ومجموع الأسطر = إجمالي الفاتورة) كمرجع نصلّح بيه القراءة الغلط. */
-const GRID_DIG = '0123456789.٠١٢٣٤٥٦٧٨٩٫';
+const GRID_DIG = '0123456789.,٠١٢٣٤٥٦٧٨٩٫٬';
 const GRID_HDR = {
   name: ['الصنف', 'صنف', 'البيان', 'بيان', 'الوصف', 'وصف', 'المنتج', 'منتج', 'item', 'items', 'description', 'product'],
   qty: ['الكميه', 'كميه', 'الكمية', 'العدد', 'عدد', 'qty', 'quantity', 'pcs'],
@@ -383,6 +431,10 @@ function numTokenG(s) {
   }
   t = t.replace(/٫/g, '.').replace(/٬/g, ',');
   t = t.replace(/(ج\.?م\.?|جنيه|egp|l\.?e\.?)$/i, '').trim();
+  /* نص فيه تلات مجموعات أرقام مفصولة بمسافات = كذا خلية اتقرت مع بعض، مش رقم واحد
+     (‏"١ 35 ١ 1" كانت بتطلع ١٣٥١١). مجموعتين بنسمح بيهم لأن الـ OCR بيقسّم الرقم الواحد
+     أحيانًا ("= 1 45" يعني ١٤٥). */
+  if ((t.match(/[0-9]+/g) || []).length >= 3) return null;
   t = t.replace(/[^0-9.,\-+]/g, '');
   if (/^[-+]?\d+,\d{2}$/.test(t)) t = t.replace(',', '.');
   if (!/^[-+]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/.test(t)) return null;
@@ -413,8 +465,36 @@ function scanHlinesG(d, W, H) {
   }
   return groups.map(g => [medUp(g.map(t => t[0])), medUp(g.map(t => t[1])), medUp(g.map(t => t[2]))]);
 }
+/* دمج المقاطع الأفقية المتجاورة رأسياً في خط واحد: الجدول المايل بيتقطع لشرائح قصيرة
+   على كل سطر مسح، والحد الأدنى لطول الخط كان بيرفضها. بنلحم المتراكب وناخد امتداد الخط الحقيقي. */
+function mergeRunsG(lines, W) {
+  const used = new Uint8Array(lines.length);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    let x0 = lines[i][1], x1 = lines[i][2], y0 = lines[i][0], y1 = lines[i][0];
+    const stack = [i];
+    while (stack.length) {
+      const k = stack.pop();
+      const ky = lines[k][0], kx0 = lines[k][1], kx1 = lines[k][2];
+      for (let j = 0; j < lines.length; j++) {
+        if (used[j]) continue;
+        const jy = lines[j][0], jx0 = lines[j][1], jx1 = lines[j][2];
+        if (Math.abs(jy - ky) > 4) continue;
+        if (Math.min(kx1, jx1) - Math.max(kx0, jx0) < -6) continue;
+        used[j] = 1; stack.push(j);
+        if (jx0 < x0) x0 = jx0; if (jx1 > x1) x1 = jx1;
+        if (jy < y0) y0 = jy; if (jy > y1) y1 = jy;
+      }
+    }
+    out.push([Math.round((y0 + y1) / 2), x0, x1]);
+  }
+  return out.sort((a, b) => a[0] - b[0]);
+}
 function pickTableG(lines, W) {
-  const strong = lines.filter(l => l[2] - l[1] >= 0.5 * W);
+  /* الخط لازم م يلمسش طرف الصورة — خلفية الصورة الغامقة بتطلع خطوط بعرض الصورة كلها */
+  const strong = lines.filter(l => l[2] - l[1] >= 0.30 * W && l[1] > 2 && l[2] < W - 2);
   if (strong.length < 4) return null;
   let best = null;
   for (let i = 0; i < strong.length; i++) {
@@ -426,7 +506,10 @@ function pickTableG(lines, W) {
       if ((0.55 * m <= dd && dd <= 1.7 * m) || (ds.length && dd > 1.7 * m && dd < 3.2 * m)) seq.push(strong[j]);
       else if (dd > 3.2 * m) break;
     }
-    if (!best || seq.length > best.length) best = seq;
+    /* صفوف الفاتورة على الأقل ١٨ بكسل — كتلة الخلفية خطوطها ورا بعضها كل ١٠ بكسل */
+    const sp = seq.slice(1).map((l, k) => l[0] - seq[k][0]);
+    const mds = sp.length ? medN(sp) : 0;
+    if (seq.length >= 4 && mds >= 18 && (!best || seq.length > best.length)) best = seq;
   }
   return best && best.length >= 4 ? best : null;
 }
@@ -598,6 +681,60 @@ async function ocrDigitsG(w, src, xa, xb, y0, y1) {
   }
   return outs;
 }
+/* كتل الحبر في صف واحد من الجدول.
+   حدود الأعمدة الهندسية بتزحزح لحد ٥٠ بكسل في الصور المايلة أو المتقوّسة، فالرقم بيتقطع
+   (٨٠ بتتقرا ٨، و١٨٥ بتتقرا ٨). هنا بنلاقي كتلة الحبر نفسها وبنستخدم حدودها هي حدود الخلية،
+   وبنشيل خطوط الجدول الرأسية (عمود حبر بطول الصف كله) وعلامات الصح المعزولة. */
+function bandClustersG(canvas, b) {
+  const W = canvas.width, H = canvas.height;
+  const y0 = Math.max(0, Math.round(b.y0) + 3), y1 = Math.min(H, Math.round(b.y1) - 3);
+  const xa = Math.max(0, Math.round(b.xa)), xb = Math.min(W, Math.round(b.xb));
+  const w = xb - xa, h = y1 - y0;
+  if (w < 8 || h < 8) return [];
+  const im = canvas.getContext('2d').getImageData(xa, y0, w, h).data;
+  let sum = 0;
+  for (let i = 0; i < w * h; i++) sum += im[i * 4];
+  const mean = sum / (w * h);
+  /* عتبة محلية: ورق الصورة ممكن يبقى غامق في جزء منه، فالعتبة الثابتة بتحول الورق نفسه لحبر */
+  const thr = Math.min(168, mean * 0.80);
+  const mask = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) mask[i] = im[i * 4] < thr ? 1 : 0;
+  /* خطوط الجدول: صف حبر مغطي معظم العرض (خط أفقي) أو عمود مغطي معظم الارتفاع (خط رأسي).
+     من غير شيلهم كل الصف بيتلحم في كتلة واحدة والرقم مايتعزلش. */
+  for (let y = 0; y < h; y++) {
+    let n = 0; for (let x = 0; x < w; x++) n += mask[y * w + x];
+    if (n > 0.45 * w) for (let x = 0; x < w; x++) mask[y * w + x] = 0;
+  }
+  for (let x = 0; x < w; x++) {
+    let n = 0; for (let y = 0; y < h; y++) n += mask[y * w + x];
+    if (n > 0.70 * h) for (let y = 0; y < h; y++) mask[y * w + x] = 0;
+  }
+  const prof = new Int32Array(w);
+  for (let y = 0; y < h; y++) { const row = y * w; for (let x = 0; x < w; x++) if (mask[row + x]) prof[x]++; }
+  const runs = [];
+  for (let x = 0; x < w; x++) {
+    if (prof[x] > 0) { const last = runs[runs.length - 1]; if (last && last[1] === x - 1) last[1] = x; else runs.push([x, x]); }
+  }
+  const info = [];
+  for (const [a, b2] of runs) {
+    let lo = 1e9, hi = -1;
+    for (let x = a; x <= b2; x++) for (let y = 0; y < h; y++) if (mask[y * w + x]) { if (y < lo) lo = y; if (y > hi) hi = y; }
+    if (hi < lo) continue;
+    info.push({ a: xa + a, b: xa + b2, lo: y0 + lo, hi: y0 + hi, h: hi - lo + 1 });
+  }
+  if (!info.length) return [];
+  const hs = info.map(r => r.h).sort((x, y) => x - y);
+  const hd = hs[hs.length >> 1] || 10;
+  const out = [];
+  for (const r of info) {
+    if (r.h < 0.35 * hd) continue;
+    const last = out[out.length - 1];
+    if (last && r.a - last.b <= Math.max(3, 0.55 * hd)) {
+      last.b = r.b; last.h = Math.max(last.h, r.h); last.lo = Math.min(last.lo, r.lo); last.hi = Math.max(last.hi, r.hi);
+    } else out.push({ a: r.a, b: r.b, lo: r.lo, hi: r.hi, h: r.h });
+  }
+  return out.filter(c => c.b - c.a + 1 >= 3).map(c => ({ a: c.a, b: c.b, lo: c.lo, hi: c.hi, h: c.h, cx: (c.a + c.b) / 2, cy: (c.lo + c.hi) / 2, hd }));
+}
 /* --- القراءة الكاملة للجدول: بترجع الخلايا الخام + التذييل، والتصليح الحسابي في buildGridResult --- */
 /* --- القراءة الكاملة للجدول (نسخة 2) ---
    حدود الأعمدة بتتحسب من نموذج عام لكل صفوف الجدول (ميل + إزاحة) بدل ما نشترط خطوط رأسية في كل صف،
@@ -617,7 +754,7 @@ async function ocrGridInvoice(canvas, onProgress) {
   GRID_ERR = '';
   const say = (t) => { if (onProgress) onProgress(t); };
   const { d, W, H } = darkMaskG(canvas, 150);
-  const lines = scanHlinesG(d, W, H);
+  const lines = mergeRunsG(scanHlinesG(d, W, H), W);
   let table = pickTableG(lines, W);
   if (!table) return null;
   const fg = fillGapsG(lines, table, W); table = fg[0]; const md = fg[1];
@@ -641,9 +778,14 @@ async function ocrGridInvoice(canvas, onProgress) {
       }
     }
   }
+  /* عدد الأعمدة: أكبر عدد لقطناه في صفوف كفاية من الجدول. الوضع (mode) بيغلط لما خط رأسي
+     باهت يسقط في نص الصفوف — بناخد الأكبر المدعوم بدل الأكثر تكرارًا. */
   const cnts = bands.map(b => b.bounds.length - 1);
-  let ncols = cnts[0], bestCnt = 0;
-  cnts.forEach(c => { const n = cnts.filter(x => x === c).length; if (n > bestCnt) { bestCnt = n; ncols = c; } });
+  const tally = {}; cnts.forEach(c => { tally[c] = (tally[c] || 0) + 1; });
+  const minSup = Math.max(2, Math.ceil(bands.length * 0.25));
+  let ncols = 0;
+  for (let c = 2; c <= 6; c++) if ((tally[c] || 0) >= minSup) ncols = c;
+  if (!ncols) { let bestCnt = 0; cnts.forEach(c => { const n = tally[c] || 0; if (n > bestCnt) { bestCnt = n; ncols = c; } }); }
   if (ncols < 2 || ncols > 6) { GRID_ERR = 'ncols:' + ncols; return null; }
   const good = bands.filter(b => b.bounds.length - 1 === ncols).map(b => [(b.y0 + b.y1) / 2, b.bounds]);
   let canon = null, midy = 0;
@@ -683,50 +825,63 @@ async function ocrGridInvoice(canvas, onProgress) {
      كل الخطوط، والنموذج العام يبقى آخر حل. */
   const goodSep = bands.filter(b => b.seps && b.seps.length === ncols - 1);
   const midOf = (b) => (b.y0 + b.y1) / 2;
+  /* فراغات الحبر في الصف نفسه (بعد شيل خطوط الجدول): الحد الفاصل بين عمودين لازم يقع في فراغ،
+     والفراغ أوسع بكتير من المسافة بين رقمين. بنزحزح كل حد فاصل على أقرب فراغ حواليه،
+     فالخلية تاخد الرقم كامل — مش أول رقم بيتقطع ولا رقم العمود اللي جنبه بيدخل. */
+  const inkProfOf = (b) => {
+    const y0 = Math.round(b.y0) + 4, y1 = Math.round(b.y1) - 4;
+    const xa = Math.round(Math.max(0, b.xa)), xb = Math.round(Math.min(W, b.xb));
+    const hh = Math.max(1, y1 - y0);
+    if (xb - xa < 8) return null;
+    const prof = new Int32Array(W);
+    for (let y = y0; y < y1; y++) for (let x = xa; x < xb; x++) if (d[y * W + x]) prof[x]++;
+    for (let x = xa; x < xb; x++) if (prof[x] > 0.8 * hh) prof[x] = 0;
+    return { prof, xa, xb };
+  };
+  const inkGapsOf = (b) => {
+    const ip = inkProfOf(b);
+    if (!ip) return [];
+    const { prof, xa, xb } = ip;
+    const gaps = [];
+    for (let x = xa; x < xb; x++) {
+      if (prof[x] === 0) { const g = gaps[gaps.length - 1]; if (g && g.b === x - 1) g.b = x; else gaps.push({ a: x, b: x }); }
+    }
+    return gaps.filter(g => g.b - g.a + 1 >= 6).map(g => ({ a: g.a, b: g.b, c: (g.a + g.b) / 2, w: g.b - g.a + 1 }));
+  };
+  const snapBounds = (b, out) => {
+    const ip = inkProfOf(b);
+    if (!ip) return out;
+    const gaps = inkGapsOf(b);
+    if (!gaps.length) return out;
+    const inkAt = (x) => { const k = Math.round(x); for (let m = k - 2; m <= k + 2; m++) if (m >= 0 && m < W && ip.prof[m] > 0) return true; return false; };
+    for (let j = 1; j < out.length - 1; j++) {
+      /* بنلمس الحد الفاصل بس لو واقع جوه حبر — يعني قطّع رقم. لو أصلاً في فراغ نسيبه زي ما هو
+         (ده اللي بيخلي الورقة المستقيمة ما تتغيّرش). */
+      if (!inkAt(out[j])) continue;
+      const wl = out[j] - out[j - 1], wr = out[j + 1] - out[j];
+      const win = Math.max(10, Math.min(45, 0.45 * Math.min(wl, wr)));
+      let bg = null, bd = 1e9;
+      for (const g of gaps) { const dd = Math.abs(g.c - out[j]); if (dd <= win && dd < bd) { bd = dd; bg = g; } }
+      if (bg) out[j] = bg.c;
+    }
+    return out;
+  };
+  /* كل صف لازم يطلع منه عدد حدود = عدد الأعمدة + 1، وأرقام حقيقية.
+     صف مش لاقط كل الخطوط ممكن يرجع حدود ناقصة، وده كان بيكسر قراءة الخلية كلها. */
+  const finish = (b, out) => {
+    if (out && out.length === ncols + 1 && out.every(Number.isFinite)) return out;
+    const ymid1 = (b.y0 + b.y1) / 2;
+    const base = canon ? canon.map(c2 => c2[0] + c2[1] * (ymid1 - midy)) : null;
+    if (base && base.every(Number.isFinite)) return base;
+    return Array.from({ length: ncols + 1 }, (_, j) => b.xa + (b.xb - b.xa) * j / ncols);
+  };
   const boundsAt = (b) => {
     const ymid0 = (b.y0 + b.y1) / 2;
     const pred0 = canon ? canon.map(c2 => c2[0] + c2[1] * (ymid0 - midy)) : null;
-    /* خطوط الصف نفسه بنستخدمها لما النموذج العام يبقى بعيد عنها (انحناء/تقوّس في الصورة)،
-       وإلا النموذج العام أنضف لأن خطوط الصف بتتهز من صف لصف */
-    let dev = 0;
-    if (b.seps && b.seps.length === ncols - 1 && pred0) {
-      for (let j = 0; j < ncols - 1; j++) dev = Math.max(dev, Math.abs(b.seps[j] - pred0[j + 1]));
-    }
-    if (b.seps && b.seps.length === ncols - 1 && (!pred0 || dev > 16)) {
+    if (b.seps && b.seps.length === ncols - 1) {
       const out = [Math.min(b.xa, b.seps[0] - 8)].concat(b.seps);
       out.push(Math.max(b.xb, b.seps[b.seps.length - 1] + 8));
-      /* تنضيف أخير: الحد الفاصل بيتحرّك على أوسع فراغ حبر في الصف نفسه (بعد شيل خطوط الجدول)،
-         عشان الأرقام ما تتقطعش ولا خط الجدول يدخل في الخلية */
-      const gaps = [];
-      {
-        const y0 = Math.round(b.y0) + 4, y1 = Math.round(b.y1) - 4;
-        const xa = Math.round(Math.max(0, b.xa)), xb = Math.round(Math.min(W, b.xb));
-        const hh = Math.max(1, y1 - y0);
-        const prof = new Int32Array(W);
-        for (let y = y0; y < y1; y++) for (let x = xa; x < xb; x++) if (d[y * W + x]) prof[x]++;
-        for (let x = xa; x < xb; x++) if (prof[x] > 0.8 * hh) prof[x] = 0;
-        for (let x = xa; x < xb; x++) {
-          if (prof[x] === 0) {
-            const g = gaps[gaps.length - 1];
-            if (g && g.b === x - 1) g.b = x; else gaps.push({ a: x, b: x });
-          }
-        }
-      }
-      const gs = gaps.filter(g => g.b - g.a + 1 >= 6).map(g => ({ c: (g.a + g.b) / 2, w: g.b - g.a + 1 }));
-      if (gs.length) {
-        const medW = medN(out.slice(1).map((v, k) => v - out[k]));
-        for (let j = 1; j < out.length - 1; j++) {
-          let bg = null, bs = -1e9;
-          for (const g of gs) {
-            const dist = Math.abs(g.c - out[j]);
-            if (dist > Math.max(12, medW * 0.2)) continue;
-            const sc2 = g.w - dist * 0.35;
-            if (sc2 > bs) { bs = sc2; bg = g; }
-          }
-          if (bg) out[j] = bg.c;
-        }
-      }
-      return out;
+      return finish(b, snapBounds(b, out));
     }
     if (goodSep.length && !pred0) {
       let near = goodSep[0], nd = 1e9;
@@ -735,16 +890,30 @@ async function ocrGridInvoice(canvas, onProgress) {
       const out = [b.xa];
       near.seps.forEach(s1 => out.push(b.xa + (s1 - near.xa) * k));
       out.push(b.xb);
-      return out;
+      return finish(b, snapBounds(b, out));
     }
-    return canonBounds(b);
+    return finish(b, snapBounds(b, canonBounds(b)));
   };
   say('قراءة الجدول…');
   const w = await getOcrWorker();
+  /* كتل الحبر لكل صف — حدود الخلية بتيجي من الكتلة نفسها، والحدود الهندسية تبقى احتياطي بس */
+  const rowCl = bands.map(b => { try { return bandClustersG(canvas, b); } catch (e) { return []; } });
+  const colCell = (bi, j) => {
+    const bd = boundsAt(bands[bi]), cl = rowCl[bi] || [];
+    const cx = (bd[j] + bd[j + 1]) / 2, halfW = Math.max(12, (bd[j + 1] - bd[j]) / 2);
+    let best = null, bestD = 1e9;
+    for (const c of cl) {
+      const d = Math.abs(c.cx - cx);
+      if (d > halfW * 1.15) continue;
+      if (d < bestD) { bestD = d; best = c; }
+    }
+    return best;
+  };
   /* بنقرا كل عمود كشريط واحد: بنكوّم خلايا العمود فوق بعض بمقاسها الطبيعي مع فاصل أبيض،
      فكل سطر في نتيجة القراءة = صف من صفوف الجدول. أدق بكتير من قراءة كل خلية لوحدها. */
   /* حدود الحبر جوه الخلية (بعد شيل خط الجدول) — بتضمن إن مفيش رقم بيتقطع */
   const inkBox = (xa, xb, y0, y1) => {
+    if (![xa, xb, y0, y1].every(Number.isFinite)) return null;
     const X0 = Math.max(0, Math.round(xa)), X1 = Math.min(canvas.width, Math.round(xb));
     const Y0 = Math.max(0, Math.round(y0)), Y1 = Math.min(canvas.height, Math.round(y1));
     const pad = 4, sx = X0 + pad, sy = Y0 + pad, w = X1 - pad - sx, h = Y1 - pad - sy;
@@ -886,7 +1055,7 @@ async function ocrGridInvoice(canvas, onProgress) {
     }
     if (okRow) stripOk++;
   }
-  const useCells = false;
+  const useCells = true;
   const cellVals = {};
   for (const j of (useCells ? numCols : [])) {
     const arr = [];
@@ -907,16 +1076,77 @@ async function ocrGridInvoice(canvas, onProgress) {
   const hasHeader = fuzzyInG(hdr0, GRID_HDR.name) || (numCols.length > 0 && colVals[numCols[0]] && numTokenG(colVals[numCols[0]][0]) === null && fuzzyInG(hdr0, ['صنف', 'البيان', 'item', 'description', 'product', 'total', 'اجمالي']));
   const colmap = {};
   if (hasHeader) { colmap.name = nameCol; }
+  /* قراءة إضافية لكل خلية من كتلة الحبر نفسها. حدود العمود بتزحزح في الصور المايلة
+     فيتقطع رقم (٨٠ بتتقرا ٨)؛ القراءة دي بتضيف الرقم الصحيح كمرشّح،
+     والتصليح الحسابي هو اللي يقرر — مش بتستبدل قراءة الشريط. */
+  const clusterVals = {};
+  for (const j of numCols) clusterVals[j] = [];
+  for (let i = 0; i < bands.length; i++) {
+    for (const j of numCols) {
+      let got = null;
+      try {
+        const cb = colCell(i, j);
+        if (cb && cb.b - cb.a >= 2 && cb.hi - cb.lo >= 4) {
+          const t = await ocrTextG(w, cropG(canvas, cb.a - 3, cb.b + 4, cb.lo - 2, cb.hi + 3, 4), 7, GRID_DIG);
+          if (numTokenG(t) !== null) got = t;
+        }
+      } catch (e) { got = null; }
+      clusterVals[j].push(got);
+    }
+  }
+  /* قراءة أرقام الصف كسطر واحد: في الصور المايلة حدود الأعمدة بتلخبط، لكن الأرقام بتتقري
+     صح مع بعض (٥٥٦ ١٨٥ ٣). بنضيفها كمرشحين بالترتيب من الشمال، والتصليح الحسابي يقرر. */
+  const rowNums = {};
+  numCols.forEach(j => { rowNums[j] = []; });
+  const colOrder = numCols.slice().sort((a, b) => a - b);
+  for (let i = 0; i < bands.length; i++) {
+    let toks = [];
+    try {
+      const bd = boundsAt(bands[i]);
+      const x0 = Math.min(...numCols.map(j => bd[j]));
+      const xEnd = Math.max(...numCols.map(j => bd[j + 1]));
+      const t = await ocrTextG(w, cropG(canvas, x0 - 3, xEnd + 2, bands[i].y0 + 4, bands[i].y1 - 4, 3), 7, GRID_DIG);
+      toks = String(t).split(/[^0-9\u0660-\u0669.,\u066B\u066C]+/).map(x => x.trim()).filter(Boolean);
+    } catch (e) { toks = []; }
+    const vals = toks.map(numTokenG);
+    const okLen = toks.length === colOrder.length && vals.every(v => v !== null);
+    colOrder.forEach((j, k) => { rowNums[j].push(okLen ? toks[k] : null); });
+  }
   const rowOf = (i) => {
     const row = { y: (bands[i].y0 + bands[i].y1) / 2, cells: new Array(ncols).fill(null), b: bands[i] };
+    /* قراءة أرقام الصف كسطر واحد: لو طلعت الأرقام التلاتة متسقة (واحد = التاني × التالت)
+       بنقدّمها على قراءة الخلية لوحدها، لأن الخلية الواحدة بتتقري غلط لما حدود العمود تزحزح
+       (‏١ بتتقري ٨ أو ٢١) بينما السطر كله بيتقري صح. */
+    const rvAll = numCols.map(j => (rowNums[j] && rowNums[j][i]) ? rowNums[j][i] : null);
+    const rvN = rvAll.map(x => x == null ? null : numTokenG(x));
+    let rowCoherent = rvN.length >= 2 && rvN.every(v => v !== null);
+    if (rowCoherent) {
+      let ok = false;
+      for (let a1 = 0; a1 < rvN.length && !ok; a1++) for (let b1 = 0; b1 < rvN.length && !ok; b1++) for (let c1 = 0; c1 < rvN.length && !ok; c1++) {
+        if (a1 === b1 || b1 === c1 || a1 === c1) continue;
+        if (Math.abs(rvN[a1] * rvN[b1] - rvN[c1]) <= Math.max(0.02 * Math.abs(rvN[c1]), 0.5)) ok = true;
+      }
+      rowCoherent = ok;
+    }
     for (const j of numCols) {
       const cands = [];
-      const v = colVals[j] ? colVals[j][i] : null;
-      if (v) cands.push(v);
-      const v2 = (colVals2[j] && colVals2[j][i]) ? colVals2[j][i] : null;
-      if (v2 && !cands.includes(v2)) cands.push(v2);
+      /* قراءة الصف كسطر واحد (الأرقام التلاتة مع بعض) بتتقدّم لو طلعت متسقة حسابيًا:
+         الخلية الواحدة بتتقري غلط لما حدود العمود تزحزح (١ بتتقري ٨، ٢ بتتقري ٢١). */
+      const rv0 = rowCoherent ? rvAll[numCols.indexOf(j)] : null;
+      if (rv0) cands.push(rv0);
+      /* قراءة الخلية لوحدها بتتقدّم على الشريط: الشريط بيكوّم العمود كله وبيخلط صفين،
+         والخلية الواحدة بتتقري من حبرها لوحده */
       const extra = (cellVals[j] && cellVals[j][i]) ? cellVals[j][i] : [];
       for (const x of extra) if (!cands.includes(x)) cands.push(x);
+      const v = colVals[j] ? colVals[j][i] : null;
+      if (v && !cands.includes(v)) cands.push(v);
+      const v2 = (colVals2[j] && colVals2[j][i]) ? colVals2[j][i] : null;
+      if (v2 && !cands.includes(v2)) cands.push(v2);
+      const cv = (clusterVals[j] && clusterVals[j][i]) ? clusterVals[j][i] : null;
+      if (cv && !cands.includes(cv)) cands.push(cv);
+      const rv = rowCoherent ? rvAll[numCols.indexOf(j)] : null;
+      if (rv && !cands.includes(rv)) cands.push(rv);
+
       if (cands.length) row.cells[j] = { kind: 'num', cands };
     }
     if (nameTxt[i]) row.cells[nameCol] = { kind: 'name', text: nameTxt[i] };
@@ -954,12 +1184,13 @@ async function ocrGridInvoice(canvas, onProgress) {
     if (fbY.length < 3) fbY.push([prev + 2, Math.min(H, fy0 + Math.round(4.5 * md))]);
   }
   const footerLines = [];
+  const fx0 = Math.max(0, Math.round(xLeft - 20)), fx1 = Math.min(W, Math.round(xRight + 20));
   const ALL_LBL = ['اجمالي', 'الاجمالي', 'المجموع', 'الفاتوره', 'الخصم', 'الضريبه', 'الصافي', 'المدفوع', 'المتبقي', 'total', 'discount', 'tax', 'net', 'paid', 'balance'];
   for (const [a, b] of fbY.slice(0, 4)) {
     if (b - a < 10) continue;
     let best = null;
     for (const [psm, sc, bwm] of [[6, 2, false], [6, 3, false], [7, 2, false], [7, 3, true]]) {
-      const ws = await ocrWordsG(w, cropG(canvas, 0, W, a, b, sc, bwm ? 'bw' : undefined), psm, sc);
+      const ws = await ocrWordsG(w, cropG(canvas, fx0, fx1, a, b, sc, bwm ? 'bw' : undefined), psm, sc);
       const hits = ws.filter(wd => fuzzyInG(wd.text, ALL_LBL)).length;
       const nums = ws.filter(wd => numTokenG(wd.text) !== null).length;
       const score = hits * 3 + nums;
@@ -967,7 +1198,7 @@ async function ocrGridInvoice(canvas, onProgress) {
       if (hits >= 2 && nums >= 2) break;
     }
     if (best && best.ws.length) {
-      best.ws.forEach(wd => { wd.y += a; });
+      best.ws.forEach(wd => { wd.y += a; wd.x0 += fx0; wd.x1 += fx0; });
       footerLines.push({ y: (a + b) / 2, a, b, words: best.ws });
     }
   }
@@ -1094,9 +1325,22 @@ function buildGridResult(gres) {
   const footNums = [];
   (gres.footerLines || []).forEach(fl => fl.words.forEach(wd => { const v = numTokenG(wd.text); if (v !== null) footNums.push(v); }));
   let gross = gres.footer && gres.footer.gross != null ? gres.footer.gross : null;
+  /* إجمالي الفاتورة من سطر "اجمالي/الاجمالي/المجموع" نفسه — مش من سطر الصافي */
+  const GROSS_LBL = ['اجمالي', 'الاجمالي', 'اجمالى', 'الاجمالى', 'المجموع', 'مجموع'];
+  let grossRow = null;
+  for (const fl of (gres.footerLines || [])) {
+    let hit = false; const nums = [];
+    for (const wd of fl.words) {
+      const v = numTokenG(wd.text);
+      if (v !== null) nums.push(v);
+      else if (GROSS_LBL.some(l => fuzzyInG(wd.text, [l]))) hit = true;
+    }
+    if (hit && nums.length) { const v = Math.max.apply(null, nums); if (v > 0 && (grossRow == null || v > grossRow)) grossRow = v; }
+  }
   /* الإجمالي ممكن يتقري من اللّيبل، أو يتحسب من الصافي، أو (لو التذييل مشوّش) أكبر رقم في التذييل */
   const grossCands = [];
   const pushG = (v) => { if (v != null && v > 0 && !grossCands.includes(v)) grossCands.push(v); };
+  pushG(grossRow);
   pushG(gross);
   if (gres.footer && gres.footer.net != null) pushG(r2n(gres.footer.net + (gres.footer.discount || 0) - (gres.footer.tax || 0)));
   if (gres.footer && gres.footer.net != null) pushG(gres.footer.net);
@@ -1356,11 +1600,12 @@ async function extractInvoice(file, onProgress) {
     }
   } else {
     say('تجهيز الصورة…');
-    const canvas = await blobToCanvas(file);
+    const canvas0 = await blobToCanvas(file);
+    const canvas = canvas0;
     const gres = await ocrGridInvoice(canvas, say).catch(() => null);
     const grid = gres ? buildGridResult(gres) : null;
     if (grid && grid.items && grid.items.length >= 2) return await gridWithMeta(grid, canvas, say);
-    tokens = await ocrCanvas(canvas, say, 0);
+    tokens = await ocrCanvas(canvas0, say, 0);
   }
   const parsed = parseInvoice(tokens); parsed.source = source;
   return parsed;
