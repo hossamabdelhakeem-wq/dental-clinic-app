@@ -44,7 +44,7 @@ const TOOTH_NUMBERS = [
 ];
 
 Views.openNewVisitModal = function(patientId, opts={}) {
-  Promise.all([DB.all('patients'), DB.all('visitTypes'), DB.all('services'), DB.all('serviceCategories'), DB.all('doctors'), DB.all('paymentMethods'), DB.all('visits'), DB.all('visitServices')]).then(([patients, visitTypes, services, cats, doctors, paymentMethods, allVisits, allVisitServices]) => {
+  Promise.all([DB.all('patients'), DB.all('visitTypes'), DB.all('services'), DB.all('serviceCategories'), DB.all('doctors'), DB.all('paymentMethods'), DB.all('visits'), DB.all('visitServices'), DB.all('payments')]).then(([patients, visitTypes, services, cats, doctors, paymentMethods, allVisits, allVisitServices, allPayments]) => {
     let lineItems = [];
     if (opts.prefillService) {
       lineItems.push({ serviceId: null, serviceName: opts.prefillService.treatment, tooth: opts.prefillService.tooth || '', price: opts.prefillService.price || 0, qty: 1 });
@@ -212,6 +212,27 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const subtotal = lineItems.reduce((s,it)=>s+Number(it.price||0),0);
       return U.discountedTotal(subtotal, overlay.querySelector('#discount-type').value, Number(overlay.querySelector('#discount-value').value)||0);
     };
+    /* فلوس الحالة مقابل سعر خدماتها: أي زيادة في المدفوع عن سعر الخدمة معناها خدمة اتعملت وما اتسجلتش */
+    const round2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
+    const caseMoney = (pid) => {
+      const id = Number(pid || 0);
+      if (!id) return { charged: 0, paid: 0 };
+      return {
+        charged: round2(allVisits.filter(v => !v.isDeleted && Number(v.patientId) === id).reduce((s, v) => s + Number(v.total || 0), 0)),
+        paid: round2(allPayments.filter(p => Number(p.patientId) === id).reduce((s, p) => s + Number(p.amount || 0), 0)),
+      };
+    };
+    const excessOverPrice = () => {
+      const pid = Number(overlay.querySelector('#visit-patient-select').value || patientId || 0);
+      const paid = state.paidMode === 'paid' ? Math.max(0, Number(overlay.querySelector('#paid-now').value)||0) : 0;
+      const cm = caseMoney(pid);
+      const priceOfCase = round2(cm.charged + currentTotal());
+      /* الزيادة اللي الدفعة الجديدة بتضيفها فوق سعر الخدمة. حالة قديمة فيها زيادة من قبل
+         مش بتقفل الشاشة على الموظفة، بس ممنوع تزيد. */
+      const alreadyOver = Math.max(0, round2(cm.paid - cm.charged));
+      const over = round2(cm.paid + paid - priceOfCase - alreadyOver);
+      return { paid, price: priceOfCase, over: over > 0 ? over : 0, alreadyOver };
+    };
     const recalcTotals = () => {
       const subtotal = lineItems.reduce((s,it)=>s+Number(it.price||0),0);
       const total = currentTotal();
@@ -221,8 +242,12 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       overlay.querySelector('#tot-paid').textContent = U.money(paid);
       overlay.querySelector('#tot-remaining').textContent = U.money(Math.max(0,total-paid));
       const ex = overlay.querySelector('#tot-excess');
-      ex.style.display = paid > total ? 'block' : 'none';
-      ex.textContent = paid > total ? `المدفوع أكبر من قيمة الزيارة بـ ${U.money(paid-total)} — هيتسجل كله كدفعة` : '';
+      const { over } = excessOverPrice();
+      const tooMuch = over > 0.005;
+      ex.style.display = tooMuch ? 'block' : 'none';
+      ex.innerHTML = tooMuch ? `المدفوع أكبر من سعر الخدمة بـ ${U.money(over)} — اكيد فيه خدمة اتعملت وما اتسجلتش، ضيفها بسعرها قبل الحفظ <button type="button" class="btn btn-sm" id="ex-add-svc">ضيف الخدمة</button>` : '';
+      const addBtn = overlay.querySelector('#ex-add-svc');
+      if (addBtn) addBtn.addEventListener('click', () => { const sel = overlay.querySelector('#svc-select'); if (sel) { sel.scrollIntoView({ block: 'center' }); sel.focus(); } });
       updateGate();
     };
 
@@ -250,6 +275,8 @@ Views.openNewVisitModal = function(patientId, opts={}) {
         const raw = String(overlay.querySelector('#paid-now').value).trim();
         if (raw === '' || !(Number(raw) > 0)) miss.push('مبلغ الدفع');
         if (!overlay.querySelector('#pay-method').value) miss.push('طريقة الدفع');
+        const { over } = excessOverPrice();
+        if (over > 0.005) miss.push(`المدفوع أكبر من سعر الخدمة بـ ${U.money(over)} — ضيف الخدمة اللي اتعملت بسعرها`);
       }
       if (!state.labMode) miss.push('اختيار فيه معمل أو مفيش');
       if (state.labMode === 'has') {
@@ -387,10 +414,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const total = U.discountedTotal(subtotal, dType, dVal);
       const paid = state.paidMode === 'paid' ? Math.max(0, Number(overlay.querySelector('#paid-now').value)||0) : 0;
       const methodEl = overlay.querySelector('#pay-method');
-      if (paid > total && total > 0) {
-        const ok = await U.confirm(`المدفوع (${U.money(paid)}) أكبر من قيمة الزيارة (${U.money(total)}). هيتسجل المبلغ كله (${U.money(paid)}) كدفعة بتاريخ ${U.fmtDate(data.date)} وهينزل من المتبقي على المريض. تحفظ كده؟`);
-        if (!ok) return;
-      }
+      if (excessOverPrice().over > 0.005) { U.toast('المدفوع أكبر من سعر الخدمة — ضيف الخدمة اللي اتعملت الأول', 'error'); return; }
       const labAmount = state.labMode === 'has' ? Math.max(0, Number(overlay.querySelector('#lab-amount').value)||0) : 0;
       const labPaid = state.labPaid === 'paid';
       const visitId = await DB.add('visits', {
@@ -623,7 +647,15 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
     if (!items.length) { U.toast('لازم خدمة واحدة على الأقل', 'error'); return; }
     if (removed.length && !canDo('delete')) { U.toast('ليس لديك صلاحية حذف الخدمات', 'error'); return; }
     const { subtotal, total, remaining } = calc();
-    if (visit.importedFrom !== 'legacy-sheet' && Number(visit.paid) > total && !(await U.confirm(`المدفوع (${U.money(visit.paid)}) أكبر من الإجمالي الجديد (${U.money(total)}). متابعة؟`))) return;
+    /* نفس القاعدة: فلوس الحالة ما تزيدش عن سعر خدماتها — الزيادة معناها خدمة اتعملت وما اتسجلتش */
+    const bal = await caseBalance(visit.patientId);
+    const chargedAfter = caseR2(bal.charged - Number(visit.total || 0) + total);
+    const overBefore = Math.max(0, caseR2(bal.paid - bal.charged));
+    const overAfter = caseR2(bal.paid - chargedAfter);
+    if (overAfter > overBefore + 0.005) {
+      U.toast(`الفلوس المدفوعة (${U.money(bal.paid)}) أكبر من سعر خدمات الحالة (${U.money(chargedAfter)}) بـ ${U.money(caseR2(overAfter - overBefore))} — ضيف الخدمة اللي اتعملت بسعرها الأول`, 'error');
+      return;
+    }
     const f = Object.fromEntries(new FormData(overlay.querySelector('#visit-edit-form')).entries());
     await DB.put('visits', { ...visit, visitType: f.visitType, doctorName: f.doctorName || '', doctorPercent: (f.doctorName || '') === (visit.doctorName || '') ? visit.doctorPercent : await doctorPercentFor(f.doctorName), diagnosis: f.diagnosis || '', doctorNotes: f.doctorNotes || '',
       discountType: overlay.querySelector('#ev-dtype').value, discountValue: Number(overlay.querySelector('#ev-dval').value) || 0, subtotal, total, remaining, ...editStamp() });
