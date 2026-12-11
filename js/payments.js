@@ -97,6 +97,25 @@ Views.payments = async function(main) {
 Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
   Promise.all([DB.all('patients'), DB.all('paymentMethods')]).then(async ([patients, methods]) => {
     let visits = visitId ? [await DB.get('visits', visitId)] : (patientId ? await DB.byIndex('visits', 'patientId', patientId) : []);
+    /* فلوس الحالة مقابل سعر خدماتها — أي زيادة معناها خدمة اتعملت وما اتسجلتش */
+    let caseMoney = { charged: 0, paid: 0 };
+    const refreshCaseMoney = async (pid) => {
+      const id = Number(pid || 0);
+      if (!id) { caseMoney = { charged: 0, paid: 0 }; return; }
+      const vs = (await DB.byIndex('visits', 'patientId', id)).filter(v => !v.isDeleted);
+      const ps = await DB.byIndex('payments', 'patientId', id);
+      caseMoney = {
+        charged: caseR2(vs.reduce((s, v) => s + Number(v.total || 0), 0)),
+        paid: caseR2(ps.reduce((s, p) => s + Number(p.amount || 0), 0)),
+      };
+    };
+    /* الزيادة الجديدة فوق سعر الخدمة (حالة قديمة فيها زيادة مش بتتقفل، بس ممنوع تزيد) */
+    const newExcess = (extra) => {
+      const alreadyOver = Math.max(0, caseR2(caseMoney.paid - caseMoney.charged));
+      const over = caseR2(caseMoney.paid + Number(extra || 0) - caseMoney.charged - alreadyOver);
+      return over > 0 ? over : 0;
+    };
+    await refreshCaseMoney(patientId);
     const overlay = U.openModal('تسجيل دفعة', `
       <form id="payment-form" class="form-grid">
         <label class="span-2">المريض *
@@ -132,6 +151,7 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
         const pvisits = pid ? await DB.byIndex('visits','patientId',pid) : [];
         overlay.querySelector('#pay-visit-select').innerHTML = `<option value="">اختر الزيارة اللي الدفعة بتخصها...</option>` +
           pvisits.map(v => `<option value="${v.id}">${U.fmtDate(v.date)} — متبقي ${U.money(v.remaining)}</option>`).join('');
+        await refreshCaseMoney(pid);
         updatePayGate();
       });
     }
@@ -141,6 +161,10 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
       if (!overlay.querySelector('#pay-visit-select').value) miss.push('الزيارة');
       if (String(overlay.querySelector('#pay-amount').value).trim() === '') miss.push('المبلغ');
       else if (!(Number(overlay.querySelector('#pay-amount').value) > 0)) miss.push('المبلغ لازم أكبر من صفر');
+      else {
+        const over = newExcess(Number(overlay.querySelector('#pay-amount').value));
+        if (over > 0.005) miss.push(`المدفوع بيكبر سعر الخدمة بـ ${U.money(over)} — سجّل الخدمة اللي اتعملت بسعرها الأول`);
+      }
       if (!overlay.querySelector('#pay-date').value) miss.push('تاريخ الاستلام');
       return miss;
     };
@@ -175,9 +199,11 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
         return;
       }
       const linkedVisit = await DB.get('visits', Number(data.visitId));
-      if (amount > linkedVisit.remaining) {
-        const ok = await U.confirm(`المبلغ (${U.money(amount)}) أكبر من المتبقي على هذه الزيارة (${U.money(linkedVisit.remaining)}). هل تريد المتابعة وتسجيله كدفعة زائدة؟`);
-        if (!ok) return;
+      await refreshCaseMoney(Number(data.patientId));
+      const overPrice = newExcess(amount);
+      if (overPrice > 0.005) {
+        U.toast(`المدفوع بيكبر سعر الخدمة بـ ${U.money(overPrice)} — سجّل الخدمة اللي اتعملت بسعرها الأول`, 'error');
+        return;
       }
       /* الدفعة بتتسجل بتاريخ الاستلام — مش بتاريخ بداية الحالة */
       await DB.add('payments', {
@@ -202,6 +228,9 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
 Views.openEditPaymentModal = async function(paymentId, onSaved) {
   const [p, methods] = await Promise.all([DB.get('payments', paymentId), DB.all('paymentMethods')]);
   if (!p) return;
+  const caseAtOpen = await caseBalance(p.patientId);
+  /* أقصى مبلغ مسموح في التعديل: باقي سعر خدمات الحالة + مبلغ الدفعة الحالي */
+  const maxAllowed = caseR2(caseAtOpen.charged - (caseAtOpen.paid - Number(p.amount || 0)) + Math.max(0, caseR2(caseAtOpen.paid - caseAtOpen.charged)));
   const names = methods.map(m => m.name); if (p.method && !names.includes(p.method)) names.unshift(p.method);
   const overlay = U.openModal('تعديل الدفعة', `
     <form id="payment-edit-form" class="form-grid">
@@ -218,8 +247,7 @@ Views.openEditPaymentModal = async function(paymentId, onSaved) {
     if (!(amount > 0) || !d.date) { U.toast('المبلغ والتاريخ مطلوبين', 'error'); return; }
     const v = p.visitId ? await DB.get('visits', p.visitId) : null;
     const delta = amount - Number(p.amount);
-    if (v && v.importedFrom !== 'legacy-sheet' && Number(v.paid) + delta > Number(v.total)
-        && !(await U.confirm(`إجمالي المدفوع على الزيارة هيبقى أكبر من تكلفتها (${U.money(v.total)}). متابعة؟`))) return;
+    if (amount > maxAllowed + 0.005) { U.toast(`المبلغ أكبر من سعر خدمات الحالة بـ ${U.money(caseR2(amount - maxAllowed))} — سجّل الخدمة اللي اتعملت الأول`, 'error'); return; }
     await DB.put('payments', { ...p, amount, date: d.date, method: d.method, notes: d.notes || '', ...editStamp() });
     if (v && v.importedFrom === 'legacy-sheet') {
       const paid = caseR2(Number(v.paid) + delta);
