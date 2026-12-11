@@ -2,6 +2,71 @@
    payments.js — المدفوعات
    ========================================================= */
 
+/* =========================================================
+   رصيد الحالة: كل دفعة بتتخصم من قيمة الخدمة نفسها، في أي زيارة اتسجلت.
+   - كل دفعات المريض بتتوزّع على الزيارات اللي عليها مبلغ:
+     الدفعة بتتخصم الأول من الزيارة اللي اتسجلت فيها لو عليها مبلغ،
+     والباقي (دفعة في زيارة متابعة من غير قيمة، أو زيادة عن المتبقي)
+     بيتخصم من أقدم زيارة عليها مبلغ لنفس المريض.
+   - paid و remaining في كل زيارة بيتحسبوا من سجل الدفعات نفسه، مش
+     بيتجمّعوا يدوي على الزيارة، فالدفعة الواحدة ما بتتحسبش مرتين وما بتضيعش.
+   - الزيارات المستوردة من الشيت القديم بتفضل بأرقامها زي ما اتسجلت.
+   ========================================================= */
+const caseR2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
+const caseOrder = (a, b) => String(a.date || '').localeCompare(String(b.date || '')) || Number(a.id) - Number(b.id);
+
+async function applyPaymentsToCase(patientId) {
+  const pid = Number(patientId);
+  if (!pid) return [];
+  const visits = (await DB.all('visits')).filter(v => !v.isDeleted && Number(v.patientId) === pid);
+  if (!visits.length) return [];
+  const legacy = new Set(visits.filter(v => v.importedFrom === 'legacy-sheet').map(v => Number(v.id)));
+  const byId = new Map(visits.map(v => [Number(v.id), v]));
+  const applied = new Map(visits.map(v => [Number(v.id), 0]));
+  const charged = visits.filter(v => !legacy.has(Number(v.id)) && Number(v.total || 0) > 0).sort(caseOrder);
+  const payments = (await DB.all('payments')).filter(p => Number(p.patientId) === pid).sort(caseOrder);
+  for (const p of payments) {
+    const ownId = p.visitId == null ? null : Number(p.visitId);
+    if (ownId != null && legacy.has(ownId)) continue; /* دفعة على زيارة مستوردة: أرقامها محفوظة زي ما هي */
+    let amount = caseR2(p.amount);
+    if (!(amount > 0)) continue;
+    const own = ownId == null ? null : byId.get(ownId);
+    const targets = [];
+    if (own && !legacy.has(ownId) && Number(own.total || 0) > 0) targets.push(own);
+    for (const v of charged) if (!targets.includes(v)) targets.push(v);
+    for (const v of targets) {
+      if (!(amount > 0)) break;
+      const id = Number(v.id);
+      const room = caseR2(Number(v.total || 0) - applied.get(id));
+      if (!(room > 0)) continue;
+      const take = Math.min(amount, room);
+      applied.set(id, caseR2(applied.get(id) + take));
+      amount = caseR2(amount - take);
+    }
+    /* الباقي (دفعة زيادة عن قيمة الحالة) بيفضل في سجل الدفعات من غير ما يتحسب على زيارة */
+  }
+  const changed = [];
+  for (const v of visits) {
+    const id = Number(v.id);
+    if (legacy.has(id)) continue;
+    const paid = caseR2(applied.get(id));
+    const remaining = Math.max(0, caseR2(Number(v.total || 0) - paid));
+    if (caseR2(v.paid) !== paid || caseR2(v.remaining) !== remaining) changed.push({ ...v, paid, remaining });
+  }
+  for (const v of changed) await DB.put('visits', v);
+  return changed;
+}
+
+/* أرصدة الحالة كلها من مكان واحد: قيمة الحالة، المدفوع، المتبقي */
+async function caseBalance(patientId) {
+  const pid = Number(patientId);
+  const visits = (await DB.all('visits')).filter(v => !v.isDeleted && Number(v.patientId) === pid);
+  const payments = (await DB.all('payments')).filter(p => Number(p.patientId) === pid);
+  const charged = caseR2(visits.reduce((s, v) => s + Number(v.total || 0), 0));
+  const paid = caseR2(payments.reduce((s, p) => s + Number(p.amount || 0), 0));
+  return { charged, paid, remaining: Math.max(0, caseR2(charged - paid)) };
+}
+
 Views.payments = async function(main) {
   const payments = (await DB.all('payments')).sort((a,b) => b.date.localeCompare(a.date) || b.id-a.id);
   const patients = Object.fromEntries((await DB.all('patients')).map(p => [p.id, p]));
@@ -119,9 +184,12 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
         patientId: Number(data.patientId), visitId: Number(data.visitId),
         date: data.date, amount, method: data.method, notes: data.notes||'', createdAt: new Date().toISOString(), ...entryStamp(),
       });
-      {
-        const newPaid = Number(linkedVisit.paid) + amount;
-        await DB.put('visits', { ...linkedVisit, paid: newPaid, remaining: Math.max(0, linkedVisit.total - newPaid), ...editStamp() });
+      if (linkedVisit && linkedVisit.importedFrom === 'legacy-sheet') {
+        /* زيارة مستوردة من الشيت القديم: المتبقي محفوظ زي ما اتسجل، بننقصه بمبلغ الدفعة */
+        const paid = caseR2(Number(linkedVisit.paid) + amount);
+        await DB.put('visits', { ...linkedVisit, paid, remaining: Math.max(0, caseR2(Number(linkedVisit.remaining) - amount)), ...editStamp() });
+      } else {
+        await applyPaymentsToCase(Number(data.patientId));
       }
       U.toast('تم تسجيل الدفعة'); overlay.remove();
       if (onSaved) onSaved();
@@ -153,10 +221,12 @@ Views.openEditPaymentModal = async function(paymentId, onSaved) {
     if (v && v.importedFrom !== 'legacy-sheet' && Number(v.paid) + delta > Number(v.total)
         && !(await U.confirm(`إجمالي المدفوع على الزيارة هيبقى أكبر من تكلفتها (${U.money(v.total)}). متابعة؟`))) return;
     await DB.put('payments', { ...p, amount, date: d.date, method: d.method, notes: d.notes || '', ...editStamp() });
-    if (v && delta !== 0) {
-      const paid = Number(v.paid) + delta;
-      const remaining = v.importedFrom === 'legacy-sheet' ? Number(v.remaining) - delta : Math.max(0, Number(v.total) - paid);
+    if (v && v.importedFrom === 'legacy-sheet') {
+      const paid = caseR2(Number(v.paid) + delta);
+      const remaining = Math.max(0, caseR2(Number(v.remaining) - delta));
       await DB.put('visits', { ...v, paid, remaining, ...editStamp() });
+    } else if (v) {
+      await applyPaymentsToCase(Number(v.patientId));
     }
     U.toast('تم تعديل الدفعة'); overlay.remove();
     if (onSaved) onSaved();
@@ -172,10 +242,12 @@ Views.deletePayment = async function(paymentId, onDone) {
   if (!(await U.confirm(`حذف دفعة ${U.money(p.amount)} بتاريخ ${U.fmtDate(p.date)} نهائيًا؟ المتبقي على الزيارة هيزيد بنفس المبلغ.`))) return;
   const v = p.visitId ? await DB.get('visits', p.visitId) : null;
   await DB.delete('payments', paymentId);
-  if (v) {
-    const paid = Number(v.paid) - Number(p.amount);
-    const remaining = v.importedFrom === 'legacy-sheet' ? Number(v.remaining) + Number(p.amount) : Math.max(0, Number(v.total) - paid);
+  if (v && v.importedFrom === 'legacy-sheet') {
+    const paid = caseR2(Number(v.paid) - Number(p.amount));
+    const remaining = caseR2(Number(v.remaining) + Number(p.amount));
     await DB.put('visits', { ...v, paid, remaining, ...editStamp() });
+  } else if (v) {
+    await applyPaymentsToCase(Number(v.patientId));
   }
   U.toast('تم حذف الدفعة'); if (onDone) onDone();
 };
