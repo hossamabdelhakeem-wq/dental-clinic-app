@@ -179,8 +179,12 @@ Views.openNewVisitModal = function(patientId, opts={}) {
 
     const itemsTbody = overlay.querySelector('#visit-items-tbody');
     const renderItems = () => {
-      itemsTbody.innerHTML = lineItems.map((it,i) => `<tr>
-        <td>${U.esc(it.serviceName)}${it.fromPrev && it.refPrice ? `<div class="muted-sm">سعر الزيارة السابقة (${U.fmtDate(it.prevDate)}): ${U.money(it.refPrice)}${Number(it.price) === 0 ? ` <button type="button" class="btn btn-sm" data-use-ref="${i}">احسبها بالسعر ده</button>` : ''}</div>` : ''}</td><td>${U.esc(it.tooth||'-')}</td>
+      itemsTbody.innerHTML = lineItems.map((it,i) => it.refOnly ? `<tr>
+        <td>${U.esc(it.serviceName)}<div class="muted-sm">اتاخدت في زيارة ${U.fmtDate(it.prevDate)} بسعر ${U.money(it.refPrice)} — مرجع للمتابعة، مش بتتحسب تاني</div></td><td>${U.esc(it.tooth||'-')}</td>
+        <td><span class="muted-sm">مرجع — مش محتسبة</span></td>
+        <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td>
+      </tr>` : `<tr>
+        <td>${U.esc(it.serviceName)}</td><td>${U.esc(it.tooth||'-')}</td>
         <td><span style="display:flex;gap:6px;align-items:center"><input type="number" class="input input-sm item-price" data-i="${i}" value="${it.free ? 0 : it.price}"${it.priceBlank ? ' style="border-color:var(--bad)"' : ''}${it.free ? ' disabled' : ''}><button type="button" class="btn btn-sm${it.free ? ' btn-primary' : ''}" data-free="${i}" title="خدمة مجانية">مجاني</button></span></td>
         <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td>
       </tr>`).join('') || `<tr><td colspan="4" class="empty-cell">لم تُضَف خدمات بعد</td></tr>`;
@@ -198,10 +202,6 @@ Views.openNewVisitModal = function(patientId, opts={}) {
         it.free = !it.free;
         if (it.free) { it.price = 0; it.priceBlank = false; it.edited = true; }
         renderItems(); recalcTotals();
-      }));
-      itemsTbody.querySelectorAll('[data-use-ref]').forEach(b => b.addEventListener('click', () => {
-        const it = lineItems[Number(b.dataset.useRef)];
-        it.price = Number(it.refPrice||0); it.priceBlank = false; it.edited = true; renderItems(); recalcTotals();
       }));
       itemsTbody.querySelectorAll('[data-rm]').forEach(b => b.addEventListener('click', () => {
         lineItems.splice(Number(b.dataset.rm),1); renderItems(); recalcTotals();
@@ -241,7 +241,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const pend = pendingService();
       const hasLine = lineItems.length > 0 || !!pend;
       if (!hasLine) miss.push('خدمة واحدة على الأقل');
-      const priced = [...lineItems];
+      const priced = lineItems.filter(it => !it.refOnly);
       if (pend) priced.push({ price: pend.price, priceBlank: false, free: false });
       if (priced.some(it => it.priceBlank)) miss.push('سعر كل خدمة');
       else if (priced.some(it => !it.free && !(Number(it.price) > 0))) miss.push('سعر كل خدمة أو تحديدها «مجاني»');
@@ -285,15 +285,19 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       if (!pid) return;
       const vs = allVisits.filter(v => !v.isDeleted && Number(v.patientId) === pid)
         .sort((a,b) => String(b.date||'').localeCompare(String(a.date||'')) || (b.id - a.id));
+      /* آخر زيارة عليها خدمات مسعّرة — عشان المتابعة تشوف قيمة الحالة الأصلية حتى لو اللي قبلها كانت دفعة بس */
+      for (const v of vs) {
+        const lines = allVisitServices.filter(x => x.visitId === v.id)
+          .map(x => ({ serviceId: x.serviceId, serviceName: x.serviceName, price: Number(x.price||0), tooth: x.tooth||'' }))
+          .filter(l => l.price > 0);
+        if (lines.length) { prevVisit = v; prevPriced = lines; return; }
+      }
       prevVisit = vs[0] || null;
-      if (!prevVisit) return;
-      prevPriced = allVisitServices.filter(x => x.visitId === prevVisit.id)
-        .map(x => ({ serviceId: x.serviceId, serviceName: x.serviceName, price: Number(x.price||0), tooth: x.tooth||'' }))
-        .filter(l => l.price > 0);
     };
     const addPrevLines = () => {
       if (!prevVisit || !prevPriced.length || lineItems.some(it => it.fromPrev)) return;
-      for (const l of prevPriced) lineItems.push({ serviceId: l.serviceId, serviceName: l.serviceName, tooth: '', price: 0, fromPrev: true, prevDate: prevVisit.date, refPrice: l.price, edited: false });
+      /* خدمة الزيارة السابقة بتظهر كمرجع بس — سعرها اتحسب مرة واحدة ومش بيتحسب تاني في المتابعة */
+      for (const l of prevPriced) lineItems.push({ serviceId: l.serviceId, serviceName: l.serviceName, tooth: '', price: 0, fromPrev: true, refOnly: true, prevDate: prevVisit.date, refPrice: l.price, edited: false });
       renderItems(); recalcTotals();
     };
     const removePrevLines = () => {
@@ -396,8 +400,10 @@ Views.openNewVisitModal = function(patientId, opts={}) {
         discountType: dType, discountValue: dVal, subtotal, total, paid, paidEntered: state.paidMode === 'paid', remaining: Math.max(0, total - paid),
         labCost: labAmount, labExpenseId: null, createdAt: new Date().toISOString(), isDeleted: false, ...entryStamp(),
       });
-      for (const it of lineItems) await DB.add('visitServices', { visitId, serviceId: it.serviceId, serviceName: it.serviceName, tooth: it.tooth||'', price: it.price, qty: 1, free: !!it.free });
+      for (const it of lineItems) await DB.add('visitServices', { visitId, serviceId: it.serviceId, serviceName: it.serviceName, tooth: it.tooth||'', price: it.price, qty: 1, free: !!it.free, ...(it.refOnly ? { refOnly: true } : {}) });
       if (paid > 0) await DB.add('payments', { patientId: Number(data.patientId), visitId, date: data.date, amount: paid, method: methodEl.value, notes: 'دفعة عند تسجيل الزيارة', createdAt: new Date().toISOString(), ...entryStamp() });
+      /* كل دفعة بتتخصم من قيمة الحالة نفسها — حتى لو اتسجلت في زيارة متابعة من غير قيمة */
+      await applyPaymentsToCase(Number(data.patientId));
       if (labAmount > 0) {
         const catsList = await DB.all('expenseCategories');
         let labCat = catsList.find(c => c.name === 'معمل');
@@ -429,6 +435,11 @@ async function renderVisitDetail(main, visitId) {
   const patient = await DB.get('patients', visit.patientId);
   const items = await DB.byIndex('visitServices', 'visitId', visitId);
   const payments = (await DB.byIndex('payments', 'visitId', visitId)).sort((a,b)=>b.date.localeCompare(a.date));
+  const bal = await caseBalance(visit.patientId);
+  const paidHere = payments.reduce((s, p) => s + Number(p.amount || 0), 0);
+  const fromOtherVisits = Math.max(0, Math.round((Number(visit.paid || 0) - paidHere) * 100) / 100);
+  const toCase = Math.max(0, Math.round((paidHere - Number(visit.paid || 0)) * 100) / 100);
+  const noChargeHere = Number(visit.total || 0) <= 0;
   main.innerHTML = `
     <div class="page-header">
       <div>
@@ -454,8 +465,13 @@ async function renderVisitDetail(main, visitId) {
           <div>الإجمالي الفرعي: <b>${U.money(visit.subtotal)}</b></div>
           <div>الخصم: <b>${visit.discountType==='percentage'? visit.discountValue+'%' : U.money(visit.discountValue)}</b></div>
           <div>الإجمالي: <b>${U.money(visit.total)}</b></div>
-          <div>المدفوع: <b>${U.money(visit.paid)}</b></div>
-          <div>المتبقي: <b class="${visit.remaining>0?'text-bad':''}">${U.money(visit.remaining)}</b></div>
+          <div>المدفوع على الخدمة: <b>${U.money(visit.paid)}</b></div>
+          <div>المتبقي على الخدمة: <b class="${visit.remaining>0?'text-bad':''}">${U.money(visit.remaining)}</b></div>
+          <div class="muted-sm" style="border-top:1px dashed var(--border);padding-top:6px;margin-top:4px">الحالة كلها: قيمة <b>${U.money(bal.charged)}</b> — مدفوع <b>${U.money(bal.paid)}</b> — المتبقي <b class="${bal.remaining>0?'text-bad':''}">${U.money(bal.remaining)}</b></div>
+          ${fromOtherVisits > 0 ? `<div class="muted-sm">+ دفعات من زيارات تانية (${U.money(fromOtherVisits)}) اتحسبت على الخدمة دي</div>` : ''}
+          ${toCase > 0 ? (noChargeHere
+            ? `<div class="muted-sm">الدفعات المسجلة في الزيارة دي (${U.money(toCase)}) اتحسبت على رصيد الحالة</div>`
+            : `<div class="muted-sm">المسجل في الزيارة دي أكبر من قيمة الخدمة بـ ${U.money(toCase)} — الزيادة محفوظة في سجل الدفعات</div>`) : ''}
           ${visit.writtenOff ? `<div class="muted-sm">تم إعفاء ${U.money(visit.writtenOff)} (${U.fmtDate(visit.writtenOffAt)}) <button class="btn btn-sm" id="btn-undo-writeoff">إلغاء الإعفاء</button></div>` : ''}
         </div>
         ${visit.diagnosis ? `<p><b>التشخيص:</b> ${U.esc(visit.diagnosis)}</p>` : ''}
@@ -490,6 +506,7 @@ async function renderVisitDetail(main, visitId) {
       const nd = ov.querySelector('#vd-input').value; if (!nd) return;
       await DB.put('visits', { ...visit, date: nd, ...editStamp() });
       for (const p of payments) if (p.date === visit.date) await DB.put('payments', { ...p, date: nd, ...editStamp() });
+      await applyPaymentsToCase(visit.patientId);
       ov.remove(); U.toast('تم تحديث التاريخ'); route();
     });
   });
@@ -615,6 +632,7 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
       else await DB.add('visitServices', { visitId, serviceId: it.serviceId, serviceName: it.serviceName, tooth: it.tooth || '', price: it.price, qty: 1 });
     }
     for (const id of removed) await DB.delete('visitServices', id);
+    await applyPaymentsToCase(visit.patientId);
     U.toast('تم تعديل الزيارة'); overlay.remove(); if (onSaved) onSaved();
   });
 };
@@ -631,5 +649,6 @@ async function deleteVisitFlow(visit, onDone) {
   for (const r of rxs) await DB.put('prescriptions', { ...r, visitId: null });
   for (const t of linkedPlans) await DB.put('treatmentPlans', { ...t, convertedVisitId: null, status: 'مخطط' });
   await DB.delete('visits', visit.id);
+  await applyPaymentsToCase(visit.patientId);
   U.toast('تم حذف الزيارة'); onDone();
        }
