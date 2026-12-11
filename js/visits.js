@@ -498,6 +498,7 @@ async function renderVisitDetail(main, visitId) {
             : `<div class="muted-sm">المسجل في الزيارة دي أكبر من قيمة الخدمة بـ ${U.money(toCase)} — الزيادة محفوظة في سجل الدفعات</div>`) : ''}
           ${visit.writtenOff ? `<div class="muted-sm">تم إعفاء ${U.money(visit.writtenOff)} (${U.fmtDate(visit.writtenOffAt)}) <button class="btn btn-sm" id="btn-undo-writeoff">إلغاء الإعفاء</button></div>` : ''}
         </div>
+        ${bal.paid > bal.charged + 0.005 ? `<div class="error-box" style="margin-top:8px">تحذير: الفلوس المحصّلة على الحالة (${U.money(bal.paid)}) أكبر من سعر خدماتها (${U.money(bal.charged)}) بـ ${U.money(bal.paid - bal.charged)} — غالبًا فيه خدمة اتعملت وما اتسجلتش. ضيفها من «تعديل الزيارة».</div>` : ''}
         ${visit.diagnosis ? `<p><b>التشخيص:</b> ${U.esc(visit.diagnosis)}</p>` : ''}
         ${visit.doctorName ? `<p><b>دكتور الشيفت:</b> ${U.esc(visit.doctorName)}</p>` : ''}
         ${visit.doctorNotes ? `<p><b>ملاحظات الطبيب:</b> ${U.esc(visit.doctorNotes)}</p>` : ''}
@@ -647,15 +648,12 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
     if (!items.length) { U.toast('لازم خدمة واحدة على الأقل', 'error'); return; }
     if (removed.length && !canDo('delete')) { U.toast('ليس لديك صلاحية حذف الخدمات', 'error'); return; }
     const { subtotal, total, remaining } = calc();
-    /* نفس القاعدة: فلوس الحالة ما تزيدش عن سعر خدماتها — الزيادة معناها خدمة اتعملت وما اتسجلتش */
+    /* تنزيل سعر الخدمة تحت الفلوس المحصّلة: تحذير واضح بس الحفظ بيكمّل */
     const bal = await caseBalance(visit.patientId);
     const chargedAfter = caseR2(bal.charged - Number(visit.total || 0) + total);
     const overBefore = Math.max(0, caseR2(bal.paid - bal.charged));
     const overAfter = caseR2(bal.paid - chargedAfter);
-    if (overAfter > overBefore + 0.005) {
-      U.toast(`الفلوس المدفوعة (${U.money(bal.paid)}) أكبر من سعر خدمات الحالة (${U.money(chargedAfter)}) بـ ${U.money(caseR2(overAfter - overBefore))} — ضيف الخدمة اللي اتعملت بسعرها الأول`, 'error');
-      return;
-    }
+    const newExcess = caseR2(overAfter - overBefore);
     const f = Object.fromEntries(new FormData(overlay.querySelector('#visit-edit-form')).entries());
     await DB.put('visits', { ...visit, visitType: f.visitType, doctorName: f.doctorName || '', doctorPercent: (f.doctorName || '') === (visit.doctorName || '') ? visit.doctorPercent : await doctorPercentFor(f.doctorName), diagnosis: f.diagnosis || '', doctorNotes: f.doctorNotes || '',
       discountType: overlay.querySelector('#ev-dtype').value, discountValue: Number(overlay.querySelector('#ev-dval').value) || 0, subtotal, total, remaining, ...editStamp() });
@@ -665,7 +663,9 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
     }
     for (const id of removed) await DB.delete('visitServices', id);
     await applyPaymentsToCase(visit.patientId);
-    U.toast('تم تعديل الزيارة'); overlay.remove(); if (onSaved) onSaved();
+    U.toast('تم تعديل الزيارة'); overlay.remove();
+    if (newExcess > 0.005) U.toast(`تحذير: الفلوس المحصّلة (${U.money(bal.paid)}) بقت أكبر من سعر خدمات الحالة (${U.money(chargedAfter)}) بـ ${U.money(newExcess)} — فيه خدمة غالبًا مش متسجلة، ضيفها من «تعديل الزيارة»`, 'error');
+    if (onSaved) onSaved();
   });
 };
 
