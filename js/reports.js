@@ -51,6 +51,62 @@ function computeRange(rangeKey, fromV, toV) {
   else if (rangeKey === 'year') { from = today.getFullYear()+'-01-01'; to = iso(today); }
   else { from = fromV || iso(today); to = toV || iso(today); }
   return { from, to };
+   reports.js — التقارير
+   ========================================================= */
+
+Views.reports = async function(main, param, q = {}) {
+  main.innerHTML = `
+    <div class="page-header"><h2>التقارير</h2></div>
+    <div class="card">
+      <div class="form-grid">
+        <label>الفترة
+          <select id="rep-range" class="input">
+            <option value="today">اليوم</option>
+            <option value="yesterday">أمس</option>
+            <option value="week">هذا الأسبوع</option>
+            <option value="month" selected>هذا الشهر</option>
+            <option value="lastmonth">الشهر الماضي</option>
+            <option value="year">هذا العام</option>
+            <option value="custom">فترة مخصصة</option>
+          </select>
+        </label>
+        <label>من<input type="date" id="rep-from" class="input" disabled></label>
+        <label>إلى<input type="date" id="rep-to" class="input" disabled></label>
+        <label style="align-self:end"><button class="btn btn-primary" id="rep-run">عرض التقرير</button></label>
+      </div>
+    </div>
+    <div id="rep-output"></div>
+  `;
+  const rangeSel = main.querySelector('#rep-range');
+  const fromI = main.querySelector('#rep-from'), toI = main.querySelector('#rep-to');
+  rangeSel.addEventListener('change', () => {
+    const custom = rangeSel.value === 'custom';
+    fromI.disabled = !custom; toI.disabled = !custom;
+  });
+  main.querySelector('#rep-run').addEventListener('click', () => runReport(main, rangeSel.value, fromI.value, toI.value));
+  if (q.from && q.to) {
+    /* الشاشة جاية بفترة محددة من كارت في اللوحة: نفتحها على نفس الفترة */
+    rangeSel.value = 'custom'; fromI.value = q.from; toI.value = q.to; fromI.disabled = false; toI.disabled = false;
+    runReport(main, 'custom', q.from, q.to);
+  } else runReport(main, 'month');
+};
+
+function computeRange(rangeKey, fromV, toV) {
+  const today = new Date();
+  const iso = (d) => U.isoLocal(d);
+  let from, to;
+  if (rangeKey === 'today') { from = to = iso(today); }
+  else if (rangeKey === 'yesterday') { const y = new Date(today); y.setDate(y.getDate()-1); from = to = iso(y); }
+  else if (rangeKey === 'week') { const s = new Date(today); s.setDate(s.getDate()-s.getDay()); from = iso(s); to = iso(today); }
+  else if (rangeKey === 'month') { from = iso(today).slice(0,8)+'01'; to = iso(today); }
+  else if (rangeKey === 'lastmonth') {
+    const s = new Date(today.getFullYear(), today.getMonth()-1, 1);
+    const e = new Date(today.getFullYear(), today.getMonth(), 0);
+    from = iso(s); to = iso(e);
+  }
+  else if (rangeKey === 'year') { from = today.getFullYear()+'-01-01'; to = iso(today); }
+  else { from = fromV || iso(today); to = toV || iso(today); }
+  return { from, to };
 }
 
 async function runReport(main, rangeKey, fromV, toV) {
