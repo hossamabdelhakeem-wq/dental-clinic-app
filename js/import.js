@@ -268,6 +268,25 @@ const monthTable = (obj, extraCols) => {
   return `<div class="table-wrap"><table class="table table-compact"><thead><tr><th>الشهر</th>${extraCols.map(c => `<th>${c.label}</th>`).join('')}</tr></thead><tbody>${keys.map(k => `<tr><td>${k}</td>${extraCols.map(c => `<td>${U.money(obj[k][c.key] || 0)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 };
 const statCard = (label, value, bad) => `<div class="stat-card"><div class="stat-label">${label}</div><div class="stat-value ${bad ? 'stat-bad' : ''}">${value}</div></div>`;
+/* بعد الاستيراد: مرضى جدد رقم موبايلهم مسجل قبل كده على ملف تاني (تحذير، مش منع) */
+async function importPhoneDupNote(createdIds) {
+  if (!createdIds || !createdIds.length) return '';
+  const all = (await DB.all('patients')).filter(p => !p.isDeleted);
+  const rows = [];
+  for (const id of createdIds) {
+    const p = all.find(x => x.id === id);
+    if (!p) continue;
+    const key = U.phoneKey(p.phone);
+    if (!key || key.length < 7) continue;
+    const others = all.filter(x => x.id !== id && [x.phone, x.altPhone].some(v => U.phoneKey(v) === key));
+    if (others.length) rows.push(`<tr><td>${U.esc(p.fileNumber)}</td><td>${U.esc(p.fullName)}</td><td dir="ltr">${U.esc(p.phone)}</td><td>${U.esc(others[0].fullName)} (${U.esc(others[0].fileNumber)})</td></tr>`);
+  }
+  if (!rows.length) return '';
+  return `<div class="error-box" style="margin:10px 0">فيه ${rows.length} مريض جديد رقم موبايله مسجل بالفعل على ملف مريض تاني. اتأكد إنهم مش نفس الشخص قبل ما تكمل:
+    <div class="table-wrap" style="margin-top:8px"><table class="table table-compact"><thead><tr><th>الملف الجديد</th><th>الاسم</th><th>الرقم</th><th>مسجل قبل كده على</th></tr></thead><tbody>${rows.slice(0, 25).join('')}</tbody></table></div>
+    ${rows.length > 25 ? '<p class="muted-sm">(أول 25 بس)</p>' : ''}</div>`;
+}
+
 function showImportResult(overlay, html, exportSheets) {
   overlay.querySelector('.modal-body').innerHTML = html + `
     <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">
@@ -318,6 +337,7 @@ async function runImportLedger(overlay) {
   // المرضى: إنشاء الجديد، وتكملة الهاتف الناقص للموجود
   const byFile = Object.fromEntries(patients.map(p => [p.fileNumber, p]));
   let patientsCreated = 0, patientsUpdated = 0;
+  const createdIds = [];
   progress(overlay, 'جاري إنشاء المرضى...');
   for (const [fileNumber, p] of Object.entries(info)) {
     const ex = byFile[fileNumber];
@@ -333,6 +353,7 @@ async function runImportLedger(overlay) {
         source: 'أخرى', notes: 'تم الاستيراد من شيت قديم' + extra, createdAt: p.minDate || today, isDeleted: false, importedFrom: 'legacy-sheet',
       });
       byFile[fileNumber] = { id, fileNumber, fullName: p.name };
+      createdIds.push(id);
       patientsCreated++;
     }
   }
@@ -413,6 +434,7 @@ async function runImportLedger(overlay) {
       ${statCard('صفوف اتخطّت (مستوردة قبل كده)', stats.dupes)}${statCard('صفوف ناقصة (بدون رقم ملف/اسم)', skipped, skipped)}
       ${statCard('تواريخ مش مفهومة (استُخدم تاريخ اليوم)', dateFailures, dateFailures)}
     </div>
+    ${await importPhoneDupNote(createdIds)}
     <div class="summary-cards">
       ${statCard('إجمالي التكلفة المستوردة', U.money(stats.cost))}${statCard('إجمالي المدفوع المستورد', U.money(stats.paid))}${statCard('صافي المتبقي المستورد', U.money(stats.remaining))}
     </div>
@@ -477,6 +499,7 @@ async function runImportPatients(overlay) {
   const sourceSet = new Set(sources.map(s => String(s.name).trim().toLowerCase()));
   const normGender = (g) => { const s = String(g).trim().toLowerCase(); if (/^(m|male|ذكر|دكر)$/.test(s)) return 'ذكر'; if (/^(f|female|أنثى|انثى|بنت|سيدة)$/.test(s)) return 'أنثى'; return ''; };
   let created = 0, updated = 0, skipped = 0, maxNo = 0;
+  const createdIds = [];
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     const rawFileNo = String(pickCell(r, mapping.fileNo) ?? '').trim();
@@ -501,6 +524,7 @@ async function runImportPatients(overlay) {
     } else {
       const id = await DB.add('patients', { fileNumber, fullName: name, ...data, source: data.source || 'أخرى', createdAt: '', isDeleted: false, importedFrom: 'legacy-sheet' });
       byFile[fileNumber] = { id, fileNumber, fullName: name };
+      createdIds.push(id);
       created++;
     }
     if (i % 15 === 0) progress(overlay, `جاري الاستيراد... ${i + 1} / ${rows.length}`);
@@ -510,6 +534,7 @@ async function runImportPatients(overlay) {
     <div class="summary-cards">
       ${statCard('مرضى جدد', created)}${statCard('مرضى اتكملت بياناتهم', updated)}${statCard('صفوف ناقصة (بدون رقم ملف/اسم)', skipped, skipped)}
     </div>
+    ${await importPhoneDupNote(createdIds)}
     <p class="muted">البيانات الموجودة بالفعل عند المريض ما اتغيّرتش، اتضاف بس اللي كان فاضي.</p>`, null);
 }
 
