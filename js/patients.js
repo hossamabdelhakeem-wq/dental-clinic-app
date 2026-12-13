@@ -107,11 +107,19 @@ Views.openNewPatientModal = function(onSaved) {
       <button class="btn btn-secondary" data-close>إلغاء</button>
       <button class="btn btn-primary" id="save-patient-btn">حفظ</button>
     `);
+    attachPhoneDupHint(overlay, null, (pid) => { overlay.remove(); goto(`#patients/${pid}`); });
     overlay.querySelector('#save-patient-btn').addEventListener('click', async () => {
       const form = overlay.querySelector('#patient-form');
       if (!form.reportValidity()) return;
       const data = Object.fromEntries(new FormData(form).entries());
-      if (!(await checkPatientInput(data, null, null))) return;
+      if (!(await checkPhoneFormats(data, null))) return;
+      const dups = await findPhoneDuplicates(data, null);
+      if (dups.length) {
+        const res = await openPhoneDupWarning(dups, dups[0].entered.raw);
+        if (res.action === 'cancel') return;
+        if (res.action === 'open') { overlay.remove(); goto(`#patients/${res.patientId}`); return; }
+      }
+      if (!(await checkPatientName(data, null))) return;
       const fileNumber = await nextFileNumber();
       const id = await DB.add('patients', { ...data, fileNumber, createdAt: data.createdAt || U.todayISO(), isDeleted: false });
       U.toast(`تم إنشاء المريض برقم ملف ${fileNumber}`);
@@ -162,11 +170,19 @@ Views.openEditPatientModal = function(patient, onSaved) {
       <button class="btn btn-secondary" data-close>إلغاء</button>
       <button class="btn btn-primary" id="save-edit-btn">حفظ التعديلات</button>
     `);
+    attachPhoneDupHint(overlay, patient.id, (pid) => { overlay.remove(); goto(`#patients/${pid}`); });
     overlay.querySelector('#save-edit-btn').addEventListener('click', async () => {
       const form = overlay.querySelector('#patient-edit-form');
       if (!form.reportValidity()) return;
       const data = Object.fromEntries(new FormData(form).entries());
-      if (!(await checkPatientInput(data, patient.id, patient))) return;
+      if (!(await checkPhoneFormats(data, patient))) return;
+      const dups = await findPhoneDuplicates(data, patient.id);
+      if (dups.length) {
+        const res = await openPhoneDupWarning(dups, dups[0].entered.raw);
+        if (res.action === 'cancel') return;
+        if (res.action === 'open') { overlay.remove(); goto(`#patients/${res.patientId}`); return; }
+      }
+      if (!(await checkPatientName(data, patient.id))) return;
       if (!data.createdAt) data.createdAt = patient.createdAt || U.todayISO();
       await DB.put('patients', { ...patient, ...data });
       U.toast('تم حفظ التعديلات');
@@ -417,19 +433,98 @@ async function deletePatientFlow(patient, onDone) {
 }
 
 
-/* تحقق قبل حفظ المريض: رقم موبايل غلط أو مريض مكرر (نفس الرقم/الاسم) */
-async function checkPatientInput(data, selfId, orig) {
+/* ---------- تكرار رقم الموبايل ---------- */
+/* كل مرضى الملف اللي رقمهم (الأساسي أو البديل) هو نفس الرقم ده.
+   المقارنة بمفتاح الرقم (آخر ٩ أرقام) مش بالنص زي ما هو مكتوب. */
+async function findPhoneDuplicates(data, selfId) {
+  const entered = [['phone', data.phone], ['altPhone', data.altPhone]]
+    .map(([field, raw]) => ({ field, raw: String(raw || '').trim(), key: U.phoneKey(raw) }))
+    .filter(x => x.raw && x.key.length >= 7);
+  if (!entered.length) return [];
+  const all = (await DB.all('patients')).filter(p => !p.isDeleted && p.id !== selfId);
+  const hits = [];
+  for (const p of all) {
+    const storedKeys = [p.phone, p.altPhone].map(v => U.phoneKey(v)).filter(k => k && k.length >= 7);
+    const m = entered.find(e => storedKeys.includes(e.key));
+    if (m) hits.push({ patient: p, entered: m });
+  }
+  /* لو الرقم مسجل على أكتر من مريض، الأقدم في الملف الأول */
+  return hits.sort((a, b) => Number(a.patient.id) - Number(b.patient.id));
+}
+
+/* تحذير ثابت (مش توست) بيمنع الحفظ لحد ما تقرر: تفتح ملف المريض القديم أو تكمل بملف جديد */
+function openPhoneDupWarning(dups, enteredPhone) {
+  return new Promise((resolve) => {
+    const rows = dups.map(d => `
+      <li>
+        <div class="dup-name"><b>${U.esc(d.patient.fullName)}</b>${d.patient.fileNumber ? ` <span class="tag">${U.esc(d.patient.fileNumber)}</span>` : ''}</div>
+        <div class="muted">الموبايل: ${U.esc(d.patient.phone || '—')}${d.patient.altPhone ? ' / ' + U.esc(d.patient.altPhone) : ''}</div>
+        ${d.patient.createdAt ? `<div class="muted-sm">مسجل في: ${U.esc(U.fmtDate(String(d.patient.createdAt).slice(0, 10)))}</div>` : ''}
+        <button class="btn btn-sm btn-primary" data-open-patient="${d.patient.id}">فتح ملفه</button>
+      </li>`).join('');
+    const overlay = U.openModal('⚠ رقم الموبايل مسجل بالفعل', `
+      <p class="dup-lead">الرقم <b dir="ltr">${U.esc(enteredPhone)}</b> مسجل بالفعل على ملف مريض تاني${dups.length > 1 ? ' (وأكتر من واحد)' : ''}:</p>
+      <ul class="dup-list">${rows}</ul>
+      <p class="dup-note">لو ده نفس المريض، افتح ملفه بدل ما تعمل ملف مكرر. لو ده شخص مختلف فعلًا (مثلًا رقم مشترك بين أفراد الأسرة)، تقدر تكمل وتعمل ملف جديد.</p>
+    `, `
+      <button class="btn btn-secondary" data-a="cancel">رجوع للتعديل</button>
+      <button class="btn btn-danger" data-a="continue">إنشاء ملف جديد برضه</button>
+    `, { noGuard: true });
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; overlay.remove(); resolve(v); };
+    overlay.addEventListener('click', (e) => {
+      const op = e.target.closest('[data-open-patient]');
+      if (op) { finish({ action: 'open', patientId: Number(op.dataset.openPatient) }); return; }
+      const a = e.target.dataset.a;
+      if (a === 'cancel') finish({ action: 'cancel' });
+      else if (a === 'continue') finish({ action: 'continue' });
+      else if (e.target === overlay) finish({ action: 'cancel' });
+    });
+  });
+}
+
+/* تنبيه تحت خانة الموبايل نفسه، بيظهر أول ما تكتب رقم موجود قبل كده */
+function attachPhoneDupHint(overlay, selfId, onOpen) {
+  const input = overlay.querySelector('input[name="phone"]');
+  if (!input) return;
+  const hint = document.createElement('div');
+  hint.className = 'dup-inline';
+  hint.hidden = true;
+  input.parentNode.appendChild(hint);
+  let lastKey = null;
+  const check = async () => {
+    const key = U.phoneKey(input.value);
+    if (!key || key.length < 7) { hint.hidden = true; lastKey = null; return; }
+    if (key === lastKey) return;
+    lastKey = key;
+    const dups = await findPhoneDuplicates({ phone: input.value }, selfId);
+    if (!dups.length) { hint.hidden = true; return; }
+    const p = dups[0].patient;
+    hint.innerHTML = `⚠ الرقم ده مسجل بالفعل لمريض: <b>${U.esc(p.fullName)}</b>${p.fileNumber ? ' (' + U.esc(p.fileNumber) + ')' : ''}` +
+      ` <button type="button" class="btn btn-sm" data-dup-open="${p.id}">فتح ملفه</button>`;
+    hint.hidden = false;
+    hint.querySelector('[data-dup-open]').addEventListener('click', () => onOpen(Number(p.id)));
+  };
+  input.addEventListener('input', U.debounce(check, 200));
+  input.addEventListener('change', check);
+  input.addEventListener('blur', check);
+}
+
+/* تحقق من شكل الأرقام قبل الحفظ (مش من التكرار) */
+async function checkPhoneFormats(data, orig) {
   for (const [k, label] of [['phone', 'رقم الموبايل'], ['altPhone', 'رقم الموبايل البديل']]) {
     if (data[k] && String(data[k]).trim() && !(orig && orig[k] === data[k]) && !U.validPhone(data[k])
         && !(await U.confirm(`${label} (${data[k]}) شكله غير صحيح (المفروض 11 رقم يبدأ بـ 01). تكمل برضه؟`))) return false;
   }
+  return true;
+}
+
+/* تحقق من الاسم المكرر (الرقم له تحذير منفصل فوق) */
+async function checkPatientName(data, selfId) {
   const nm = String(data.fullName || '').trim().replace(/\s+/g, ' ');
-  const ph = U.validPhone(data.phone) ? U.normPhone(data.phone) : '';
-  if (orig && String(orig.fullName || '').trim().replace(/\s+/g, ' ') === nm && U.normPhone(orig.phone) === ph) return true;
+  if (!nm) return true;
   const all = (await DB.all('patients')).filter(p => !p.isDeleted && p.id !== selfId);
-  const dupPhone = ph && all.find(p => U.normPhone(p.phone) === ph || U.normPhone(p.altPhone) === ph);
-  const dupName = nm && all.find(p => String(p.fullName || '').trim().replace(/\s+/g, ' ') === nm);
-  const d = dupPhone || dupName;
-  if (d) return U.confirm(`فيه مريض ${dupPhone ? 'بنفس رقم الموبايل' : 'بنفس الاسم'} بالفعل: ${d.fullName} (${d.fileNumber}). تحفظ برضه؟`);
+  const dupName = all.find(p => String(p.fullName || '').trim().replace(/\s+/g, ' ') === nm);
+  if (dupName) return U.confirm(`فيه مريض بنفس الاسم بالفعل: ${dupName.fullName} (${dupName.fileNumber}). تحفظ برضه؟`);
   return true;
 }
