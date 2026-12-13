@@ -640,3 +640,30 @@ a.stat-card { display: block; color: inherit; text-decoration: none; }
 .dup-list li .btn { margin-top:6px; }
 .dup-name { margin-bottom:2px; }
 .dup-note { color:var(--muted); font-size:12.5px; line-height:1.9; margin:0; }
+
+/* ---------- العائلة: ربط ملفات الأقارب (الملفات تفضل منفصلة بحساباتها) ---------- */
+.family-card { padding: 14px 16px; }
+.family-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.family-head h3 { margin: 0; }
+.family-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.family-list { display: flex; flex-direction: column; gap: 8px; }
+.family-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  background: #f7f9fc; border: 1px solid #e3e8f0; border-radius: 10px; padding: 8px 11px; }
+.family-row-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.family-name { font-weight: 700; color: inherit; text-decoration: none; }
+.family-name:hover { color: var(--accent); text-decoration: underline; }
+.family-rel { background: #e8f1ff; color: #2b5fbf; border-radius: 999px; padding: 1px 9px; font-size: 12px; font-weight: 700; }
+.family-row-actions { display: flex; gap: 6px; }
+.family-note { margin-top: 10px; line-height: 1.8; }
+.tag-soft { background: #eef2f8; color: #55617a; }
+.family-banner { background: #eef7f0; border: 1px solid #c9e4d1; border-radius: 10px; padding: 10px 12px;
+  margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.family-banner[hidden] { display: none; }
+.family-banner-line { font-weight: 700; color: #1f6b3f; line-height: 1.8; }
+.family-rel-pick { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; flex-wrap: wrap; }
+.family-rel-pick select { max-width: 230px; }
+.rel-results { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow: auto; margin-top: 8px; }
+.rel-result { text-align: right; background: #f7f9fc; border: 1px solid #e3e8f0; border-radius: 9px;
+  padding: 7px 10px; cursor: pointer; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font: inherit; color: inherit; }
+.rel-result:hover { border-color: var(--accent); }
+.rel-result.selected { border-color: var(--accent); background: #eef4ff; }
