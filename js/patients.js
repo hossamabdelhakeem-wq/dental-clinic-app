@@ -42,7 +42,7 @@ async function renderPatientsList(main, q = {}) {
     tbody.innerHTML = list.map(p => `
       <tr class="row-click" data-href="#patients/${p.id}">
         <td>${U.esc(p.fileNumber)}</td>
-        <td><b>${U.esc(p.fullName)}</b></td>
+        <td><b>${U.esc(p.fullName)}</b>${(Array.isArray(p.familyLinks) && p.familyLinks.length) ? ' <span class="tag tag-soft" title="له أقارب مربوطين في ملفات تانية">عائلة</span>' : ''}</td>
         <td>${U.esc(p.phone)}</td>
         <td>${U.esc(p.gender||'')}</td>
         <td>${U.esc(p.source||'')}</td>
@@ -81,13 +81,17 @@ async function renderPatientsList(main, q = {}) {
   main.querySelector('#btn-new-patient').addEventListener('click', () => Views.openNewPatientModal());
 }
 
-Views.openNewPatientModal = function(onSaved) {
+/* شاشة إضافة مريض. opts: { phone } رقم يبدأ بيه الفورم، { linkTo: { patientId } } يخلي الملف الجديد
+   فرد من عائلة مريض موجود (الربط بيتم بعد الحفظ، والملف بيفضل منفصل باسمه وحسابه). */
+Views.openNewPatientModal = function(onSaved, opts = {}) {
+  opts = opts || {};
   const sourcesPromise = DB.all('patientSources');
-  sourcesPromise.then(sources => {
+  sourcesPromise.then(async (sources) => {
     const overlay = U.openModal('إضافة مريض جديد', `
+      <div id="family-mode-box" class="family-banner" hidden></div>
       <form id="patient-form" class="form-grid">
         <label>الاسم بالكامل *<input required name="fullName" class="input"></label>
-        <label>رقم الموبايل *<input required name="phone" class="input" placeholder="01xxxxxxxxx"></label>
+        <label>رقم الموبايل *<input required name="phone" class="input" placeholder="01xxxxxxxxx" value="${U.esc(opts.phone || '')}"></label>
         <label>رقم موبايل بديل<input name="altPhone" class="input"></label>
         <label>تاريخ الميلاد<input type="date" name="dob" class="input"></label>
         <label>تاريخ التسجيل<input type="date" name="createdAt" class="input" value="${U.todayISO()}"></label>
@@ -107,22 +111,63 @@ Views.openNewPatientModal = function(onSaved) {
       <button class="btn btn-secondary" data-close>إلغاء</button>
       <button class="btn btn-primary" id="save-patient-btn">حفظ</button>
     `);
-    attachPhoneDupHint(overlay, null, (pid) => { overlay.remove(); goto(`#patients/${pid}`); });
+    /* وضع العائلة: المريض الجديد فرد من عائلة مريض موجود، ولسه محتاج صلة القرابة */
+    const fam = { patient: null, relation: '' };
+    const famBox = overlay.querySelector('#family-mode-box');
+    const renderFamilyBox = () => {
+      if (!fam.patient) { famBox.hidden = true; famBox.innerHTML = ''; return; }
+      famBox.hidden = false;
+      famBox.innerHTML = `
+        <div class="family-banner-line">الملف الجديد هيتسجل كفرد من عائلة <b>${U.esc(fam.patient.fullName)}</b>${fam.patient.fileNumber ? ` <span class="tag">${U.esc(fam.patient.fileNumber)}</span>` : ''}</div>
+        <label class="family-rel-pick">صلة القرابة — المريض الجديد بالنسبة لـ${U.esc(fam.patient.fullName)}
+          <select id="family-rel-select" class="input">
+            <option value="">اختار صلة القرابة…</option>
+            ${FAMILY_RELATIONS.map(r => `<option value="${r}" ${fam.relation === r ? 'selected' : ''}>${r}</option>`).join('')}
+          </select>
+        </label>
+        <button type="button" class="btn btn-sm" id="family-cancel">إلغاء الربط</button>
+        <div class="muted-sm">الملف هيتحفظ منفصل باسم صاحبه، بزياراته وحسابه لوحده. الربط للبحث والوصول السريع بس.</div>`;
+      famBox.querySelector('#family-rel-select').addEventListener('change', (e) => { fam.relation = e.target.value; });
+      famBox.querySelector('#family-cancel').addEventListener('click', () => { fam.patient = null; fam.relation = ''; renderFamilyBox(); });
+    };
+    const enterFamilyMode = (patient) => {
+      if (!patient) return;
+      fam.patient = patient; fam.relation = '';
+      renderFamilyBox();
+      const sel = famBox.querySelector('#family-rel-select');
+      if (sel) { sel.focus(); }
+      famBox.scrollIntoView({ block: 'nearest' });
+    };
+    if (opts.linkTo && opts.linkTo.patientId) enterFamilyMode(await DB.get('patients', Number(opts.linkTo.patientId)));
+    attachPhoneDupHint(overlay, null,
+      (pid) => { overlay.remove(); goto(`#patients/${pid}`); },
+      (dupPatient) => enterFamilyMode(dupPatient));
     overlay.querySelector('#save-patient-btn').addEventListener('click', async () => {
       const form = overlay.querySelector('#patient-form');
       if (!form.reportValidity()) return;
       const data = Object.fromEntries(new FormData(form).entries());
+      if (fam.patient && !fam.relation) {
+        U.toast('اختار صلة القرابة الأول', 'error');
+        const sel = famBox.querySelector('#family-rel-select');
+        if (sel) sel.focus();
+        return;
+      }
       if (!(await checkPhoneFormats(data, null))) return;
-      const dups = await findPhoneDuplicates(data, null);
+      /* في وضع العائلة القرار اتاخد خلاص (الملف الجديد لقريب)، فمفيش تحذير تكرار تاني */
+      const dups = fam.patient ? [] : await findPhoneDuplicates(data, null);
       if (dups.length) {
         const res = await openPhoneDupWarning(dups, dups[0].entered.raw);
         if (res.action === 'cancel') return;
         if (res.action === 'open') { overlay.remove(); goto(`#patients/${res.patientId}`); return; }
+        if (res.action === 'family') { enterFamilyMode(res.patient); return; }
       }
       if (!(await checkPatientName(data, null))) return;
       const fileNumber = await nextFileNumber();
       const id = await DB.add('patients', { ...data, fileNumber, createdAt: data.createdAt || U.todayISO(), isDeleted: false });
-      U.toast(`تم إنشاء المريض برقم ملف ${fileNumber}`);
+      if (fam.patient) await linkFamilyPatients(id, fam.patient.id, fam.relation);
+      U.toast(fam.patient
+        ? `تم إنشاء المريض برقم ملف ${fileNumber} ومربوط بـ${fam.patient.fullName} (${fam.relation})`
+        : `تم إنشاء المريض برقم ملف ${fileNumber}`);
       overlay.remove();
       if (onSaved) onSaved(id);
       else {
@@ -170,7 +215,9 @@ Views.openEditPatientModal = function(patient, onSaved) {
       <button class="btn btn-secondary" data-close>إلغاء</button>
       <button class="btn btn-primary" id="save-edit-btn">حفظ التعديلات</button>
     `);
-    attachPhoneDupHint(overlay, patient.id, (pid) => { overlay.remove(); goto(`#patients/${pid}`); });
+    attachPhoneDupHint(overlay, patient.id,
+      (pid) => { overlay.remove(); goto(`#patients/${pid}`); },
+      (dupPatient) => { Views.openNewPatientModal(null, { phone: overlay.querySelector('input[name="phone"]').value, linkTo: { patientId: patient.id } }); });
     overlay.querySelector('#save-edit-btn').addEventListener('click', async () => {
       const form = overlay.querySelector('#patient-edit-form');
       if (!form.reportValidity()) return;
@@ -181,6 +228,11 @@ Views.openEditPatientModal = function(patient, onSaved) {
         const res = await openPhoneDupWarning(dups, dups[0].entered.raw);
         if (res.action === 'cancel') return;
         if (res.action === 'open') { overlay.remove(); goto(`#patients/${res.patientId}`); return; }
+        if (res.action === 'family') {
+          /* إضافة فرد جديد من العائلة من غير ما نضيع أي تعديل مكتوب في الفورم */
+          Views.openNewPatientModal(null, { phone: data.phone, linkTo: { patientId: patient.id } });
+          return;
+        }
       }
       if (!(await checkPatientName(data, patient.id))) return;
       if (!data.createdAt) data.createdAt = patient.createdAt || U.todayISO();
@@ -238,6 +290,8 @@ async function renderPatientProfile(main, patientId) {
       <button class="btn" id="qa-new-plan">+ إضافة لخطة العلاج</button>
     </div>
 
+    <div class="card family-card" id="family-card"></div>
+
     <div class="two-col">
       <div class="card">
         <h3>تاريخ الزيارات</h3>
@@ -284,6 +338,7 @@ async function renderPatientProfile(main, patientId) {
 
   await renderPrescriptionHistoryCard(main.querySelector('#rx-history-card'), patient);
   await renderPlanHistoryCard(main.querySelector('#plan-history-card'), patient);
+  await renderFamilyCard(main.querySelector('#family-card'), patient);
 
   main.querySelector('#btn-edit-patient').addEventListener('click', () => Views.openEditPatientModal(patient, () => route()));
   main.querySelector('#btn-delete-patient').addEventListener('click', () => deletePatientFlow(patient, () => goto('#patients')));
@@ -427,6 +482,10 @@ async function deletePatientFlow(patient, onDone) {
   }
   for (const a of appts) await DB.delete('appointments', a.id);
   for (const pl of plans) await DB.delete('treatmentPlans', pl.id);
+  /* شيل الربط العائلي من ملفات الأقارب التانيين (الملفات نفسها ما بتتلمسش) */
+  const deletedRef = patientRef(patient);
+  const linked = (await DB.all('patients')).filter(p => !p.isDeleted && p.id !== patient.id && Array.isArray(p.familyLinks) && p.familyLinks.some(l => l.ref === deletedRef));
+  for (const p of linked) await DB.put('patients', { ...p, familyLinks: p.familyLinks.filter(l => l.ref !== deletedRef) });
   await DB.delete('patients', patient.id);
   U.toast('تم حذف المريض');
   onDone();
@@ -465,9 +524,10 @@ function openPhoneDupWarning(dups, enteredPhone) {
     const overlay = U.openModal('⚠ رقم الموبايل مسجل بالفعل', `
       <p class="dup-lead">الرقم <b dir="ltr">${U.esc(enteredPhone)}</b> مسجل بالفعل على ملف مريض تاني${dups.length > 1 ? ' (وأكتر من واحد)' : ''}:</p>
       <ul class="dup-list">${rows}</ul>
-      <p class="dup-note">لو ده نفس المريض، افتح ملفه بدل ما تعمل ملف مكرر. لو ده شخص مختلف فعلًا (مثلًا رقم مشترك بين أفراد الأسرة)، تقدر تكمل وتعمل ملف جديد.</p>
+      <p class="dup-note">لو ده نفس المريض، افتح ملفه بدل ما تعمل ملف مكرر. لو ده شخص مختلف فعلًا، فيه طريقين: لو من نفس العائلة (مثلًا ابن أو ابنة بنفس رقم الأب) اضغط «إضافة فرد من العائلة» فيتحفظ ملف منفصل باسمه ومربوط بملف صاحب الرقم — أو «إنشاء ملف جديد برضه» لملف جديد من غير ربط.</p>
     `, `
       <button class="btn btn-secondary" data-a="cancel">رجوع للتعديل</button>
+      <button class="btn btn-primary" data-a="family">إضافة فرد من العائلة</button>
       <button class="btn btn-danger" data-a="continue">إنشاء ملف جديد برضه</button>
     `, { noGuard: true });
     let done = false;
@@ -478,13 +538,14 @@ function openPhoneDupWarning(dups, enteredPhone) {
       const a = e.target.dataset.a;
       if (a === 'cancel') finish({ action: 'cancel' });
       else if (a === 'continue') finish({ action: 'continue' });
+      else if (a === 'family') finish({ action: 'family', patient: dups[0].patient });
       else if (e.target === overlay) finish({ action: 'cancel' });
     });
   });
 }
 
 /* تنبيه تحت خانة الموبايل نفسه، بيظهر أول ما تكتب رقم موجود قبل كده */
-function attachPhoneDupHint(overlay, selfId, onOpen) {
+function attachPhoneDupHint(overlay, selfId, onOpen, onFamily) {
   const input = overlay.querySelector('input[name="phone"]');
   if (!input) return;
   const hint = document.createElement('div');
@@ -501,13 +562,190 @@ function attachPhoneDupHint(overlay, selfId, onOpen) {
     if (!dups.length) { hint.hidden = true; return; }
     const p = dups[0].patient;
     hint.innerHTML = `⚠ الرقم ده مسجل بالفعل لمريض: <b>${U.esc(p.fullName)}</b>${p.fileNumber ? ' (' + U.esc(p.fileNumber) + ')' : ''}` +
-      ` <button type="button" class="btn btn-sm" data-dup-open="${p.id}">فتح ملفه</button>`;
+      ` <button type="button" class="btn btn-sm" data-dup-open="${p.id}">فتح ملفه</button>` +
+      (typeof onFamily === 'function' ? ` <button type="button" class="btn btn-sm" data-dup-family="${p.id}">إضافة فرد من العائلة</button>` : '');
     hint.hidden = false;
     hint.querySelector('[data-dup-open]').addEventListener('click', () => onOpen(Number(p.id)));
+    const famBtn = hint.querySelector('[data-dup-family]');
+    if (famBtn) famBtn.addEventListener('click', () => onFamily(p, input.value));
   };
   input.addEventListener('input', U.debounce(check, 200));
   input.addEventListener('change', check);
   input.addEventListener('blur', check);
+}
+
+/* ---------- العائلة: ربط ملفات أقارب من غير دمج أي حسابات ---------- */
+const FAMILY_RELATIONS = ['ابن', 'ابنة', 'أب', 'أم', 'زوج', 'زوجة', 'أخ', 'أخت', 'قريب آخر'];
+
+/* مرجع ثابت للمريض في الربط: syncId (ثابت على كل الأجهزة) وإلا الـ id المحلي */
+function patientRef(p) { return p.syncId ? 's:' + p.syncId : 'i:' + p.id; }
+async function patientByRef(ref) {
+  if (!ref) return null;
+  const s = String(ref);
+  const kind = s.slice(0, 2), val = s.slice(2);
+  if (kind === 's:') { const m = await DB.byIndex('patients', 'syncId', val); return (m && m[0]) || null; }
+  if (kind === 'i:') return (await DB.get('patients', Number(val))) || null;
+  return null;
+}
+
+/* صلة القرابة في الاتجاه العكسي (selfGender = نوع المريض اللي هيتكتبله الوصف) */
+function inverseFamilyRelation(relation, selfGender) {
+  const male = selfGender === 'ذكر', female = selfGender === 'أنثى';
+  const child = male ? 'ابن' : female ? 'ابنة' : 'قريب';
+  const parent = male ? 'أب' : female ? 'أم' : 'قريب';
+  const sib = male ? 'أخ' : female ? 'أخت' : 'قريب';
+  const spouse = male ? 'زوج' : female ? 'زوجة' : 'قريب';
+  switch (relation) {
+    case 'ابن': case 'ابنة': return parent;   // التاني هو الأب/الأم
+    case 'أب': case 'أم': return child;       // التاني هو الابن/الابنة
+    case 'أخ': case 'أخت': return sib;
+    case 'زوج': case 'زوجة': return spouse;
+    default: return 'قريب';
+  }
+}
+
+/* كل أقارب المريض المربوطين، بعد ما نتأكد إن الملفات لسه موجودة */
+async function resolveFamilyLinks(patient) {
+  const links = Array.isArray(patient && patient.familyLinks) ? patient.familyLinks : [];
+  const out = [];
+  for (const l of links) {
+    const p = await patientByRef(l.ref);
+    if (p && !p.isDeleted && p.id !== patient.id) out.push({ relation: l.relation || 'قريب', patient: p });
+  }
+  return out.sort((a, b) => Number(a.patient.id) - Number(b.patient.id));
+}
+
+/* ربط مريضين كأقارب. relation = صلة القرابة الجديد (relativeId) بالمريض الموجود (anchorId).
+   كل ملف بيشيل الوصف من وجهة نظره، والزيارات والمدفوعات والديون بتفضل لكل واحد لوحده. */
+async function linkFamilyPatients(relativeId, anchorId, relation) {
+  const rel = await DB.get('patients', Number(relativeId));
+  const anchor = await DB.get('patients', Number(anchorId));
+  if (!rel || !anchor || rel.id === anchor.id || !relation) return false;
+  const relRef = patientRef(rel), anchorRef = patientRef(anchor);
+  /* relation = صلة القريب الجديد بالمريض الموجود. على ملف كل واحد بنكتب صلة الطرف التاني بيه،
+     عشان الكارت يقراها زي ما هي (اللي مكتوب جنب الاسم هو صلته بصاحب الملف). */
+  const relLinks = (Array.isArray(rel.familyLinks) ? rel.familyLinks : []).filter(l => l.ref !== anchorRef);
+  relLinks.push({ ref: anchorRef, relation: inverseFamilyRelation(relation, anchor.gender), linkedAt: new Date().toISOString() });
+  const anchorLinks = (Array.isArray(anchor.familyLinks) ? anchor.familyLinks : []).filter(l => l.ref !== relRef);
+  anchorLinks.push({ ref: relRef, relation, linkedAt: new Date().toISOString() });
+  await DB.put('patients', { ...rel, familyLinks: relLinks });
+  await DB.put('patients', { ...anchor, familyLinks: anchorLinks });
+  return true;
+}
+
+async function unlinkFamilyPatients(a, b) {
+  const aRef = patientRef(b), bRef = patientRef(a);
+  if (Array.isArray(a.familyLinks) && a.familyLinks.some(l => l.ref === aRef)) {
+    await DB.put('patients', { ...a, familyLinks: a.familyLinks.filter(l => l.ref !== aRef) });
+  }
+  if (Array.isArray(b.familyLinks) && b.familyLinks.some(l => l.ref === bRef)) {
+    await DB.put('patients', { ...b, familyLinks: b.familyLinks.filter(l => l.ref !== bRef) });
+  }
+}
+
+/* كارت العائلة في ملف المريض: أقاربه المربوطين + إضافة فرد جديد أو ربط قريب مسجل */
+async function renderFamilyCard(container, patient) {
+  if (!container) return;
+  const links = await resolveFamilyLinks(patient);
+  const rows = links.map((l) => {
+    const tag = l.patient.fileNumber ? '<span class="tag tag-soft">' + U.esc(l.patient.fileNumber) + '</span>' : '';
+    return '<div class="family-row">' +
+      '<div class="family-row-main">' +
+        '<a class="family-name" href="#patients/' + l.patient.id + '">' + U.esc(l.patient.fullName) + '</a>' +
+        tag +
+        '<span class="family-rel">' + U.esc(l.relation) + '</span>' +
+        '<span class="muted-sm" dir="ltr">' + U.esc(l.patient.phone || '') + '</span>' +
+      '</div>' +
+      '<div class="family-row-actions">' +
+        '<a class="btn btn-sm" href="#patients/' + l.patient.id + '">فتح ملفه</a>' +
+        '<button class="btn btn-sm btn-danger" data-unlink="' + l.patient.id + '">فك الربط</button>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+  const badge = links.length ? ' <span class="count-badge">' + links.length + '</span>' : '';
+  const body = links.length
+    ? '<div class="family-list">' + rows + '</div>'
+    : '<div class="muted">مفيش أقارب مربوطين بملف المريض ده.</div>';
+  container.innerHTML =
+    '<div class="family-head">' +
+      '<h3>العائلة' + badge + '</h3>' +
+      '<div class="family-actions">' +
+        '<button class="btn btn-sm btn-primary" id="btn-add-relative">+ إضافة فرد من العائلة</button>' +
+        '<button class="btn btn-sm" id="btn-link-relative">ربط بقريب مسجل</button>' +
+      '</div>' +
+    '</div>' +
+    body +
+    '<div class="muted-sm family-note">كل فرد في العائلة ليه ملفه وزياراته وحسابه لوحده. الربط ده للوصول السريع بس، مش دمج حسابات.</div>';
+  container.querySelector('#btn-add-relative').addEventListener('click', () => {
+    Views.openNewPatientModal(null, { phone: patient.phone, linkTo: { patientId: patient.id } });
+  });
+  container.querySelector('#btn-link-relative').addEventListener('click', () => openLinkRelativeModal(patient, () => route()));
+  container.querySelectorAll('[data-unlink]').forEach(b => b.addEventListener('click', async () => {
+    const other = await DB.get('patients', Number(b.dataset.unlink));
+    if (!other) return;
+    if (!(await U.confirm('فك الربط بين ' + patient.fullName + ' و' + other.fullName + '؟ الملفين هيفضلوا زي ما هما، بس الربط بينهم هيتشال.'))) return;
+    await unlinkFamilyPatients(patient, other);
+    U.toast('تم فك الربط');
+    route();
+  }));
+}
+
+/* ربط ملفين موجودين خلاص كأقارب (مثلًا أب وابنته اللي اتسجلوا قبل كده كل واحد لوحده) */
+function openLinkRelativeModal(patient, onDone) {
+  const others = [];
+  const overlay = U.openModal(`ربط قريب بملف ${U.esc(patient.fullName)}`, `
+    <p class="dup-lead">اختار المريض اللي عايز تربطه بالملف ده. الملفين هيفضلوا منفصلين بحساباتهم، والربط للوصول السريع بس.</p>
+    <input type="text" id="rel-search" class="input" placeholder="ابحث بالاسم أو رقم الملف أو الموبايل">
+    <div id="rel-results" class="rel-results"></div>
+    <label class="family-rel-pick" style="margin-top:10px">صلة القرابة — <span id="rel-pick-name">المريض المختار</span> بالنسبة لـ${U.esc(patient.fullName)}
+      <select id="rel-relation" class="input">
+        <option value="">اختار صلة القرابة…</option>
+        ${FAMILY_RELATIONS.map(r => `<option value="${r}">${r}</option>`).join('')}
+      </select>
+    </label>`, `
+    <button class="btn btn-secondary" data-close>إلغاء</button>
+    <button class="btn btn-primary" id="rel-do">ربط</button>
+  `);
+  let selected = null;
+  const results = overlay.querySelector('#rel-results');
+  const search = overlay.querySelector('#rel-search');
+  const relSel = overlay.querySelector('#rel-relation');
+  const linkedRefs = (Array.isArray(patient.familyLinks) ? patient.familyLinks : []).map(l => l.ref);
+  DB.all('patients').then(all => {
+    all.forEach(p => { if (!p.isDeleted && p.id !== patient.id && !linkedRefs.includes(patientRef(p))) others.push(p); });
+    others.sort((a, b) => String(a.fullName).localeCompare(String(b.fullName), 'ar'));
+    const draw = (list) => {
+      results.innerHTML = list.slice(0, 40).map(p => `
+        <button type="button" class="rel-result ${selected && selected.id === p.id ? 'selected' : ''}" data-pick="${p.id}">
+          <b>${U.esc(p.fullName)}</b>
+          ${p.fileNumber ? `<span class="tag tag-soft">${U.esc(p.fileNumber)}</span>` : ''}
+          <span class="muted-sm" dir="ltr">${U.esc(p.phone || '')}</span>
+        </button>`).join('') || `<div class="muted">مفيش نتايج</div>`;
+      results.querySelectorAll('[data-pick]').forEach(b => b.addEventListener('click', () => {
+        selected = others.find(x => x.id === Number(b.dataset.pick)) || null;
+        const nameEl = overlay.querySelector('#rel-pick-name');
+        if (nameEl) nameEl.textContent = selected ? selected.fullName : 'المريض المختار';
+        draw(list);
+      }));
+    };
+    draw(others);
+    search.addEventListener('input', U.debounce(() => {
+      const term = search.value.trim().toLowerCase();
+      draw(!term ? others : others.filter(p =>
+        String(p.fullName).toLowerCase().includes(term) ||
+        String(p.phone || '').includes(term) ||
+        String(p.fileNumber || '').toLowerCase().includes(term)));
+    }, 150));
+  });
+  overlay.querySelector('#rel-do').addEventListener('click', async () => {
+    if (!selected) { U.toast('اختار المريض الأول', 'error'); return; }
+    const relation = relSel.value;
+    if (!relation) { U.toast('اختار صلة القرابة', 'error'); relSel.focus(); return; }
+    await linkFamilyPatients(selected.id, patient.id, relation);
+    U.toast(`تم ربط ${selected.fullName} بملف ${patient.fullName}`);
+    overlay.remove();
+    if (onDone) onDone();
+  });
 }
 
 /* تحقق من شكل الأرقام قبل الحفظ (مش من التكرار) */
