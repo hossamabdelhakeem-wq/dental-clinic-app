@@ -179,6 +179,16 @@ const U = {
     return d;
   },
   validPhone(p) { return /^01[0-25]\d{8}$/.test(U.normPhone(p)); },
+  /* مفتاح الرقم للمقارنة: بيحوّل الأرقام العربي/الفارسي لأرقام عادية، ويشيل كل حاجة
+     غير الأرقام (مسافات، شرطات، أقواس، +)، وياخد آخر ٩ أرقام.
+     فأي شكل للرقم يطلع نفس المفتاح: 01012345678 = 1012345678 = +201012345678 = 00201012345678 */
+  phoneKey(p) {
+    const d = String(p || '')
+      .replace(/[٠-٩]/g, c => '٠١٢٣٤٥٦٧٨٩'.indexOf(c))
+      .replace(/[۰-۹]/g, c => '۰۱۲۳۴۵۶۷۸۹'.indexOf(c))
+      .replace(/\D/g, '');
+    return d.length >= 9 ? d.slice(-9) : d;
+  },
   closeModals() { document.querySelectorAll('.modal-overlay').forEach(m => m.remove()); },
 
   waPhone(phone) {
