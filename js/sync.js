@@ -18,6 +18,26 @@ let realtimePullTimer = null;
 const MIN_AUTO_SYNC_GAP_MS = 4000;
 const SYNC_LISTENERS = [];
 
+/* ---------- التحديث الفوري بين الأجهزة ----------
+   أي جهاز بيدخل/يعدّل بيانات: بعد ما يرفعها بيبعت إشارة صغيرة (broadcast) على قناة Supabase،
+   وكل الأجهزة التانية بتسمع الإشارة وتسحب التغييرات في نفس اللحظة من غير ما حد يعمل تحديث يدوي.
+   ولو الإشارة ماوصلتش (نت واقع/الصفحة في الخلفية) فيه سحب خفيف كل ثواني على الجداول اللي بتتغير كل شوية،
+   وسحب كامل كل 45 ثانية، وسحب فوري أول ما الصفحة ترجع تبان. */
+const DEVICE_ID = (typeof uuid === 'function') ? uuid() : String(Math.random());
+const HOT_STORES = ['patients','appointments','visits','visitServices','payments','expenses'];
+const PULL_OVERLAP_MS = 60000;      /* هامش أمان لميل ساعات الأجهزة */
+const FAST_POLL_MS = 8000;           /* سحب خفيف للجداول الساخنة */
+const FULL_PASS_MS = 45000;          /* سحب كامل احتياطي */
+const LOCAL_TAB_CHANNEL = 'clinic-local-sync';
+let pingChannel = null;
+let fastPollTimer = null;
+let localTabChannel = null;
+let deferredRefreshTimer = null;
+let flashTimer = null;
+let lastFocusPullAt = 0;
+let lastPassAt = 0;
+let wakeListenersAdded = false;
+
 const SYNC_ORDER = [
   'users',
   'serviceCategories','services','expenseCategories','visitTypes','paymentMethods',
@@ -79,13 +99,42 @@ function notifySyncStatus(status) { SYNC_LISTENERS.forEach(fn => { try { fn(stat
 
 let localChangeDebounce = null;
 function onLocalChange() {
+  notifyOtherTabs();
   if (localChangeDebounce) clearTimeout(localChangeDebounce);
+  /* لو في رفعة لسه حصلت قريب: بنستنى باقي المدة ونرفع، مش بنسيب التغيير يضيع لحد المزامنة الجاية */
+  const wait = Math.max(1500, MIN_AUTO_SYNC_GAP_MS - (Date.now() - lastAutoSyncAt));
   localChangeDebounce = setTimeout(() => {
-    const now = Date.now();
-    if (now - lastAutoSyncAt < MIN_AUTO_SYNC_GAP_MS) return;
-    lastAutoSyncAt = now;
+    lastAutoSyncAt = Date.now();
     runSyncPass('push');
-  }, 1500);
+  }, wait);
+}
+
+/* ---------- إشارة التغيير بين الأجهزة ---------- */
+function broadcastRemoteChange() {
+  try {
+    if (pingChannel) pingChannel.send({ type: 'broadcast', event: 'changed', payload: { device: DEVICE_ID, at: Date.now() } });
+  } catch (e) { }
+}
+function schedulePull(delay = 600) {
+  if (realtimePullTimer) clearTimeout(realtimePullTimer);
+  realtimePullTimer = setTimeout(() => { realtimePullTimer = null; runSyncPass('pull'); }, delay);
+}
+/* تاب تاني على نفس الجهاز: البيانات محلية واحدة، فالمطلوب بس إعادة رسم الشاشة */
+function notifyOtherTabs() {
+  try {
+    if (!localTabChannel && typeof BroadcastChannel !== 'undefined') localTabChannel = new BroadcastChannel(LOCAL_TAB_CHANNEL);
+    if (localTabChannel) localTabChannel.postMessage({ device: DEVICE_ID, at: Date.now() });
+  } catch (e) { }
+}
+function startLocalTabSync() {
+  if (localTabChannel || typeof BroadcastChannel === 'undefined') return;
+  try {
+    localTabChannel = new BroadcastChannel(LOCAL_TAB_CHANNEL);
+    localTabChannel.onmessage = (e) => {
+      if (e && e.data && e.data.device === DEVICE_ID) return;
+      setTimeout(() => { refreshViewIfSafe(); }, 400);
+    };
+  } catch (e) { }
 }
 
 async function getSyncConfig() {
@@ -205,6 +254,16 @@ async function bumpPatientCounter(fileNumber) {
   if ((c.value.patient || 0) < n) { c.value.patient = n; await DB.put('settings', c); }
 }
 
+/* مقارنة محتوى السجل المحلي بالجاي من السحابة (من غير الحقول الداخلية) */
+function sameRecord(a, b) {
+  const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+  for (const k of keys) {
+    if (k === 'id' || k === 'syncId' || k === 'updatedAt' || k === '_dirty') continue;
+    if (JSON.stringify(a ? a[k] : undefined) !== JSON.stringify(b ? b[k] : undefined)) return false;
+  }
+  return true;
+}
+
 async function applyRemoteRow(store, row) {
   if (!row.data || row.data._v !== 2) return 0;
   const matches = await DB.byIndex(store, 'syncId', row.sync_id);
@@ -224,11 +283,12 @@ async function applyRemoteRow(store, row) {
   }
   const incoming = { ...data, syncId: row.sync_id, updatedAt: row.updated_at, _dirty: false };
   if (local) {
-    if (!local.updatedAt || row.updated_at > local.updatedAt) {
-      await DB.put(store, { ...incoming, id: local.id }, SKIP);
-      return 1;
-    }
-    return 0;
+    /* تعديل لسه محلي ومارفعش — مايتلغيش أبدًا بالسحب، هيتدفع للسحابة بعد لحظات */
+    if (local._dirty) return 0;
+    if (local.updatedAt && row.updated_at < local.updatedAt) return 0;
+    if (sameRecord(local, incoming)) return 0;
+    await DB.put(store, { ...incoming, id: local.id }, SKIP);
+    return 1;
   }
   try {
     await DB.add(store, incoming, SKIP);
@@ -243,15 +303,16 @@ async function applyRemoteRow(store, row) {
   return 1;
 }
 
-async function pullChanges() {
+async function pullChanges(stores) {
   if (!supaClient) return { pulled: 0 };
+  const list = (Array.isArray(stores) && stores.length) ? stores : SYNC_ORDER;
   const cfg = await getSyncConfig();
   const since = cfg.lastPullAt || '1970-01-01T00:00:00.000Z';
-  const sinceQuery = cfg.lastPullAt ? new Date(Date.parse(since) - 10000).toISOString() : since;
+  const sinceQuery = cfg.lastPullAt ? new Date(Date.parse(since) - PULL_OVERLAP_MS).toISOString() : since;
   let maxUpdatedAt = since;
   let changed = 0;
   const errors = [];
-  for (const store of SYNC_ORDER) {
+  for (const store of list) {
     let offset = 0;
     while (true) {
       const { data: rows, error } = await supaClient.from(store).select('*').gt('updated_at', sinceQuery)
@@ -268,44 +329,104 @@ async function pullChanges() {
     }
   }
   if (errors.length) throw new Error('فشل الاستلام: ' + errors[0] + (errors.length > 1 ? ` (و${errors.length - 1} خطأ تاني)` : ''));
-  await saveSyncConfig({ lastPullAt: maxUpdatedAt });
+  /* لو ساعة جهاز تاني ماشية قدام، منسيبش علامة السحب تسبق الوقت الحالي وإلا السحب يتقفل خالص */
+  const nowIso = new Date().toISOString();
+  if (maxUpdatedAt > nowIso) maxUpdatedAt = nowIso;
+  if (maxUpdatedAt !== since) await saveSyncConfig({ lastPullAt: maxUpdatedAt });
   return { pulled: changed };
 }
 
 function modalIsOpen() { return !!document.querySelector('.modal-overlay'); }
-function refreshViewIfSafe() {
-  if (modalIsOpen()) { needsRefresh = true; return; }
-  needsRefresh = false;
-  if (typeof route === 'function') route();
+
+/* هل المستخدم بيكتب أو بيسجل حاجة دلوقتي؟ ساعتها ممنوع نعيد رسم الشاشة فوق إيده */
+function userIsEditing() {
+  if (modalIsOpen()) return true;
+  if (typeof APP_STATE !== 'undefined' && APP_STATE && APP_STATE.formLock) return true;
+  const ae = document.activeElement;
+  if (!ae) return false;
+  if (ae.id === 'global-search') return true;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) {
+    const inMain = ae.closest && ae.closest('#main-content');
+    if (inMain && String(ae.value == null ? '' : ae.value).trim() !== '') return true;
+  }
+  return false;
 }
 
-async function runSyncPass(mode = 'both') {
-  if (needsRefresh && !modalIsOpen()) refreshViewIfSafe();
-  if (syncRunning) { syncPending = 'both'; return { ok: false, error: 'جاري تنفيذ مزامنة تانية بالفعل' }; }
+/* إعادة رسم الشاشة الحالية بنفس الفلتر ونفس مكان التمرير، من غير ما تلمس أي حاجة مفتوحة */
+function refreshViewIfSafe() {
+  if (userIsEditing()) { needsRefresh = true; armDeferredRefresh(); return false; }
+  needsRefresh = false;
+  if (typeof route !== 'function') return false;
+  const y = window.scrollY || 0;
+  const mainEl = document.getElementById('main-content');
+  const mainY = mainEl ? mainEl.scrollTop : 0;
+  try { route(); } catch (e) { return false; }
+  setTimeout(() => {
+    try {
+      window.scrollTo(0, y);
+      const m = document.getElementById('main-content');
+      if (m) m.scrollTop = mainY;
+    } catch (e) { }
+  }, 0);
+  return true;
+}
+
+/* لو فيه تحديث مستني والمستخدم لسه بيكتب: نستنى لحد ما يخلص (يقفل النافذة/يسيب الخانة/يخلص الزيارة) */
+function armDeferredRefresh() {
+  if (deferredRefreshTimer) return;
+  deferredRefreshTimer = setInterval(() => {
+    if (!needsRefresh) { clearInterval(deferredRefreshTimer); deferredRefreshTimer = null; return; }
+    if (userIsEditing()) return;
+    clearInterval(deferredRefreshTimer); deferredRefreshTimer = null;
+    refreshViewIfSafe();
+  }, 1500);
+}
+
+function flashSyncIndicator() {
+  const el = document.getElementById('sync-indicator');
+  if (!el) return;
+  el.style.display = 'inline-flex';
+  el.className = 'sync-indicator sync-syncing';
+  el.textContent = '🔄 بيانات جديدة اتحدّثت';
+  if (flashTimer) clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { flashTimer = null; notifySyncStatus('idle'); }, 2500);
+}
+
+async function runSyncPass(mode = 'both', opts = {}) {
+  if (needsRefresh && !userIsEditing()) refreshViewIfSafe();
+  if (syncRunning) { syncPending = { mode, opts }; return { ok: false, error: 'جاري تنفيذ مزامنة تانية بالفعل' }; }
   if (!navigator.onLine) return { ok: false, error: 'لا يوجد اتصال بالإنترنت حاليًا' };
   const cfg = await getSyncConfig();
   if (!cfg.enabled || !cfg.url || !cfg.anonKey) return { ok: false, error: 'المزامنة غير مفعّلة' };
   if (!supaClient) initSupabaseClient(cfg.url, cfg.anonKey);
   if (!supaClient) return { ok: false, error: 'تعذّر إنشاء الاتصال — راجع الرابط والمفتاح' };
   syncRunning = true;
-  notifySyncStatus('syncing');
+  if (!opts.quiet) notifySyncStatus('syncing');
   let result = { ok: true, pulled: 0 };
   try {
-    await backfillSyncMeta();
-    if (mode === 'push' || mode === 'both') await pushChanges();
-    if (mode === 'pull' || mode === 'both') result.pulled = (await pullChanges()).pulled;
+    if (mode !== 'pull') await backfillSyncMeta();
+    if (mode === 'push' || mode === 'both') {
+      const pushedRes = await pushChanges();
+      if (pushedRes && pushedRes.pushed > 0) { broadcastRemoteChange(); notifyOtherTabs(); }
+    }
+    if (mode === 'pull' || mode === 'both') result.pulled = (await pullChanges(opts.stores)).pulled;
     await saveSyncConfig({ lastSyncAt: new Date().toISOString(), lastError: null });
-    notifySyncStatus('idle');
-    if (result.pulled > 0) { if (typeof onSyncPulled === 'function') onSyncPulled(); refreshViewIfSafe(); }
+    if (!opts.quiet) notifySyncStatus('idle');
+    if (result.pulled > 0) {
+      if (typeof onSyncPulled === 'function') onSyncPulled();
+      refreshViewIfSafe();
+      flashSyncIndicator();
+    }
   } catch (e) {
     console.error('sync error', e);
     const msg = (e && e.message) ? e.message : String(e);
     await saveSyncConfig({ lastError: msg });
-    notifySyncStatus('error');
+    if (!opts.quiet) notifySyncStatus('error');
     result = { ok: false, error: msg };
   } finally {
     syncRunning = false;
-    if (syncPending) { const m = syncPending; syncPending = null; runSyncPass(m); }
+    lastPassAt = Date.now();
+    if (syncPending) { const p = syncPending; syncPending = null; runSyncPass(p.mode, p.opts); }
   }
   return result;
 }
@@ -318,13 +439,39 @@ function startRealtime() {
     try {
       const ch = supaClient.channel(`realtime:${store}`)
         .on('postgres_changes', { event: '*', schema: 'public', table: store }, () => {
-          if (realtimePullTimer) clearTimeout(realtimePullTimer);
-          realtimePullTimer = setTimeout(() => runSyncPass('pull'), 800);
+          schedulePull(800);
         })
         .subscribe();
       realtimeChannels.push(ch);
     } catch (e) { }
   });
+  /* قناة إشارات واحدة: أي جهاز يرفع تغيير بيبعت عليها، وكل الأجهزة تسحب فورًا */
+  try {
+    if (pingChannel) { try { supaClient.removeChannel(pingChannel); } catch (e) {} pingChannel = null; }
+    pingChannel = supaClient.channel('clinic-live', { config: { broadcast: { self: false } } });
+    pingChannel.on('broadcast', { event: 'changed' }, (msg) => {
+      const from = msg && msg.payload && msg.payload.device;
+      if (from && from === DEVICE_ID) return;
+      schedulePull(500);
+    });
+    pingChannel.subscribe();
+  } catch (e) { pingChannel = null; }
+}
+
+/* سحب فوري أول ما الصفحة ترجع تبان (تاب كان في الخلفية أو الجهاز كان مقفول) */
+function startWakeListeners() {
+  if (wakeListenersAdded) return;
+  wakeListenersAdded = true;
+  const pullOnReturn = () => {
+    if (document.hidden || !navigator.onLine) return;
+    const now = Date.now();
+    if (now - lastFocusPullAt < 3000) return;
+    lastFocusPullAt = now;
+    schedulePull(150);
+  };
+  document.addEventListener('visibilitychange', pullOnReturn);
+  window.addEventListener('focus', pullOnReturn);
+  window.addEventListener('pageshow', pullOnReturn);
 }
 
 async function initSyncEngine() {
@@ -333,17 +480,31 @@ async function initSyncEngine() {
   initSupabaseClient(cfg.url, cfg.anonKey);
   if (!supaClient) return;
   startRealtime();
+  startLocalTabSync();
+  startWakeListeners();
   runSyncPass('both');
   if (syncTimer) clearInterval(syncTimer);
-  syncTimer = setInterval(() => runSyncPass('both'), 25000);
-  if (!onlineListenerAdded) { window.addEventListener('online', () => runSyncPass('both')); onlineListenerAdded = true; }
+  syncTimer = setInterval(() => runSyncPass('both'), FULL_PASS_MS);
+  /* سحب خفيف متكرر على الجداول اللي بتتغير كل شوية — احتياطي لو الإشارة الفورية ماوصلتش */
+  if (fastPollTimer) clearInterval(fastPollTimer);
+  fastPollTimer = setInterval(() => {
+    if (document.hidden || !navigator.onLine) return;
+    if (Date.now() - lastPassAt < 5000) return;   /* لسه في مزامنة حصلت قريب */
+    runSyncPass('pull', { stores: HOT_STORES, quiet: true });
+  }, FAST_POLL_MS);
+  if (!onlineListenerAdded) {
+    window.addEventListener('online', () => runSyncPass('both'));
+    onlineListenerAdded = true;
+  }
 }
 
 async function disconnectSync() {
   await saveSyncConfig({ enabled: false });
   realtimeChannels.forEach(ch => { try { supaClient.removeChannel(ch); } catch (e) {} });
   realtimeChannels = [];
+  if (pingChannel) { try { supaClient.removeChannel(pingChannel); } catch (e) {} pingChannel = null; }
   if (syncTimer) clearInterval(syncTimer);
+  if (fastPollTimer) { clearInterval(fastPollTimer); fastPollTimer = null; }
   supaClient = null;
 }
 
