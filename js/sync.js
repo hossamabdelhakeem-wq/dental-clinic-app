@@ -475,12 +475,12 @@ function startWakeListeners() {
 }
 
 async function initSyncEngine() {
+  startLocalTabSync();          /* تحديث التابات على نفس الجهاز شغال حتى لو المزامنة السحابية مقفولة */
   const cfg = await getSyncConfig();
   if (!cfg.enabled || !cfg.url || !cfg.anonKey) return;
   initSupabaseClient(cfg.url, cfg.anonKey);
   if (!supaClient) return;
   startRealtime();
-  startLocalTabSync();
   startWakeListeners();
   runSyncPass('both');
   if (syncTimer) clearInterval(syncTimer);
