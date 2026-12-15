@@ -67,9 +67,20 @@ async function caseBalance(patientId) {
   return { charged, paid, remaining: Math.max(0, caseR2(charged - paid)) };
 }
 
+/* الطبيب اللي الدفعة بتتحسب عليه في حسابات الأطباء:
+   طبيب الزيارة المرتبطة أولاً، وبعده الطبيب المكتوب على الدفعة نفسها (دفعة غير مربوطة بزيارة). */
+function paymentDoctorOf(p, visitById) {
+  const v = p && p.visitId != null ? visitById.get(Number(p.visitId)) : null;
+  const fromVisit = String((v && v.doctorName) || '').trim();
+  const own = String((p && p.doctorName) || '').trim();
+  return { name: fromVisit || own, fromVisit: !!fromVisit };
+}
+
 Views.payments = async function(main, param, q = {}) {
-  const all = (await DB.all('payments')).sort((a,b) => b.date.localeCompare(a.date) || b.id-a.id);
-  const patients = Object.fromEntries((await DB.all('patients')).map(p => [p.id, p]));
+  const [allRows, patientRows, visitRows] = await Promise.all([DB.all('payments'), DB.all('patients'), DB.all('visits')]);
+  const all = allRows.sort((a,b) => b.date.localeCompare(a.date) || b.id-a.id);
+  const patients = Object.fromEntries(patientRows.map(p => [p.id, p]));
+  const visitById = new Map(visitRows.map(v => [Number(v.id), v]));
   const from = q.from || '', to = q.to || '';
   const payments = all.filter(p => (!from || p.date >= from) && (!to || p.date <= to));
   const filtered = !!(from || to);
@@ -91,11 +102,12 @@ Views.payments = async function(main, param, q = {}) {
       <div class="filter-note">${filtered ? `فلتر الفترة: ${from ? U.fmtDate(from) : 'البداية'} ← ${to ? U.fmtDate(to) : 'النهاردة'} · ${payments.length} من ${all.length} دفعة · ` : ''}الإجمالي ${U.money(total)}</div>
     </div>
     <div class="table-wrap"><table class="table">
-      <thead><tr><th>التاريخ</th><th>المريض</th><th>المبلغ</th><th>الطريقة</th><th>ملاحظات</th><th></th></tr></thead>
-      <tbody>${payments.map(p => `<tr>
+      <thead><tr><th>التاريخ</th><th>المريض</th><th>الطبيب</th><th>المبلغ</th><th>الطريقة</th><th>ملاحظات</th><th></th></tr></thead>
+      <tbody>${payments.map(p => { const d = paymentDoctorOf(p, visitById); return `<tr>
         <td>${U.fmtDate(p.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(p))}</div></td><td><a href="#patients/${p.patientId}">${U.esc((patients[p.patientId]||{}).fullName||'')}</a></td>
+        <td class="${d.name ? '' : 'text-bad'}">${d.name ? U.esc(d.name) : 'غير منسوبة'}<div class="muted-sm">${d.name ? (d.fromVisit ? 'من الزيارة' : 'على الدفعة') : ''}</div></td>
         <td>${U.money(p.amount)}</td><td>${U.esc(p.method)}</td><td>${U.esc(p.notes||'')}</td><td style="white-space:nowrap"><button class="btn btn-sm" data-edit-pay="${p.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del-pay="${p.id}">حذف</button></td>
-      </tr>`).join('') || `<tr><td colspan="6" class="empty-cell">لا توجد مدفوعات</td></tr>`}</tbody>
+      </tr>`; }).join('') || `<tr><td colspan="7" class="empty-cell">لا توجد مدفوعات</td></tr>`}</tbody>
     </table></div>`;
   main.querySelector('#btn-new-payment').addEventListener('click', () => Views.openAddPaymentModal(null, null, () => route()));
   bindPaymentEdit(main);
@@ -106,7 +118,7 @@ Views.payments = async function(main, param, q = {}) {
   if (payClr) payClr.addEventListener('click', () => routeWithQuery('payments', {}));
   main.querySelector('#btn-export-payments').addEventListener('click', () => {
     U.exportToExcel([{ name: 'المدفوعات', rows: payments.map(p => ({
-      'التاريخ': U.fmtDate(p.date), 'المريض': (patients[p.patientId]||{}).fullName||'', 'المبلغ': p.amount, 'الطريقة': p.method, 'ملاحظات': p.notes||'', 'سجّلها': enteredByLabel(p)
+      'التاريخ': U.fmtDate(p.date), 'المريض': (patients[p.patientId]||{}).fullName||'', 'الطبيب': paymentDoctorOf(p, visitById).name || 'غير منسوبة', 'المبلغ': p.amount, 'الطريقة': p.method, 'ملاحظات': p.notes||'', 'سجّلها': enteredByLabel(p)
     })) }], 'المدفوعات.xlsx');
   });
 };
@@ -241,20 +253,35 @@ Views.openAddPaymentModal = function(patientId, visitId, onSaved) {
 };
 
 
-/* تعديل دفعة: بيحدّث نفس السجل (مش بيضيف دفعة جديدة) وبيعدّل مدفوع/متبقي الزيارة بالفرق */
+/* تعديل دفعة: بيحدّث نفس السجل (مش بيضيف دفعة جديدة) وبيعدّل مدفوع/متبقي الزيارة بالفرق.
+   ومن هنا كمان بيتغيّر طبيب الدفعة: الدفعة غير المربوطة بزيارة طبيبها بيتكتب على الدفعة نفسها،
+   والدفعة المربوطة بزيارة الطبيب بيتغيّر على الزيارة (لأن دخل الطبيب بيتحسب من الزيارة أولاً). */
 Views.openEditPaymentModal = async function(paymentId, onSaved) {
-  const [p, methods] = await Promise.all([DB.get('payments', paymentId), DB.all('paymentMethods')]);
+  const [p, methods, doctorRows] = await Promise.all([DB.get('payments', paymentId), DB.all('paymentMethods'), DB.all('doctors')]);
   if (!p) return;
+  const [linkedVisit, patient] = await Promise.all([p.visitId ? DB.get('visits', p.visitId) : null, p.patientId ? DB.get('patients', p.patientId) : null]);
+  const visitDoc = String((linkedVisit && linkedVisit.doctorName) || '').trim();
+  const currentDoc = visitDoc || String(p.doctorName || '').trim();
+  const docNames = doctorRows.filter(d => d.active !== false).map(d => String(d.name || '').trim()).filter(Boolean);
+  if (currentDoc && !docNames.includes(currentDoc)) docNames.unshift(currentDoc);
   const caseAtOpen = await caseBalance(p.patientId);
   /* أقصى مبلغ مسموح في التعديل: باقي سعر خدمات الحالة + مبلغ الدفعة الحالي */
   const maxAllowed = caseR2(caseAtOpen.charged - (caseAtOpen.paid - Number(p.amount || 0)) + Math.max(0, caseR2(caseAtOpen.paid - caseAtOpen.charged)));
   const names = methods.map(m => m.name); if (p.method && !names.includes(p.method)) names.unshift(p.method);
   const overlay = U.openModal('تعديل الدفعة', `
+    <p class="muted-sm">${U.esc((patient || {}).fullName || '')} — ${U.money(p.amount)} بتاريخ ${U.fmtDate(p.date)}${linkedVisit ? ` · مربوطة بزيارة ${U.fmtDate(linkedVisit.date)}` : ' · غير مربوطة بزيارة'}</p>
     <form id="payment-edit-form" class="form-grid">
       <label>المبلغ *<input required type="number" name="amount" class="input" min="1" value="${p.amount}"></label>
       <label>تاريخ الدفع *<input required type="date" name="date" class="input" value="${p.date}"></label>
       <label>طريقة الدفع<select name="method" class="input">${names.map(n => `<option ${n === p.method ? 'selected' : ''}>${U.esc(n)}</option>`).join('')}</select></label>
-      <label>ملاحظات<input name="notes" class="input" value="${U.esc(p.notes || '')}"></label>
+      <label>الطبيب
+        <select name="doctorName" class="input" id="pay-edit-doctor">
+          <option value="">بدون تحديد</option>
+          ${docNames.map(n => `<option value="${U.esc(n)}" ${n === currentDoc ? 'selected' : ''}>${U.esc(n)}</option>`).join('')}
+        </select>
+        <small class="muted-sm">${visitDoc ? `الطبيب بيتحدد من الزيارة (د. ${U.esc(visitDoc)}) — لو غيّرته هنا هيتغيّر طبيب الزيارة نفسها.` : 'الطبيب اللي الدفعة بتتحسب عليه في حسابات الأطباء.'}</small>
+      </label>
+      <label class="span-2">ملاحظات<input name="notes" class="input" value="${U.esc(p.notes || '')}"></label>
     </form>`, '<button class="btn btn-secondary" data-close>إلغاء</button><button class="btn btn-primary" id="save-pay-edit">حفظ التعديل</button>');
   overlay.querySelector('#save-pay-edit').addEventListener('click', async () => {
     const f = overlay.querySelector('#payment-edit-form');
@@ -262,18 +289,25 @@ Views.openEditPaymentModal = async function(paymentId, onSaved) {
     const d = Object.fromEntries(new FormData(f).entries());
     const amount = Number(d.amount);
     if (!(amount > 0) || !d.date) { U.toast('المبلغ والتاريخ مطلوبين', 'error'); return; }
-    const v = p.visitId ? await DB.get('visits', p.visitId) : null;
     const delta = amount - Number(p.amount);
     if (amount > maxAllowed + 0.005) { U.toast(`المبلغ أكبر من سعر خدمات الحالة بـ ${U.money(caseR2(amount - maxAllowed))} — سجّل الخدمة اللي اتعملت الأول`, 'error'); return; }
-    await DB.put('payments', { ...p, amount, date: d.date, method: d.method, notes: d.notes || '', ...editStamp() });
-    if (v && v.importedFrom === 'legacy-sheet') {
-      const paid = caseR2(Number(v.paid) + delta);
-      const remaining = Math.max(0, caseR2(Number(v.remaining) - delta));
-      await DB.put('visits', { ...v, paid, remaining, ...editStamp() });
-    } else if (v) {
-      await applyPaymentsToCase(Number(v.patientId));
+    const chosen = String(d.doctorName || '').trim();
+    const docChanged = chosen !== currentDoc;
+    if (docChanged && linkedVisit && !(await U.confirm(`الدفعة مربوطة بزيارة بتاريخ ${U.fmtDate(linkedVisit.date)}. تغيير الطبيب لـ ${chosen || 'بدون تحديد'} هيغيّر طبيب الزيارة كلها (وكل حساباتها). متابعة؟`))) return;
+    const chosenPct = chosen ? await doctorPercentFor(chosen) : undefined;
+    await DB.put('payments', { ...p, amount, date: d.date, method: d.method, notes: d.notes || '', ...(docChanged ? { doctorName: chosen, doctorPercent: chosenPct } : {}), ...editStamp() });
+    if (linkedVisit) {
+      if (docChanged || linkedVisit.importedFrom === 'legacy-sheet') {
+        const vu = { ...linkedVisit, ...(docChanged ? { doctorName: chosen, doctorPercent: chosenPct } : {}) };
+        if (linkedVisit.importedFrom === 'legacy-sheet') {
+          vu.paid = caseR2(Number(linkedVisit.paid) + delta);
+          vu.remaining = Math.max(0, caseR2(Number(linkedVisit.remaining) - delta));
+        }
+        await DB.put('visits', { ...vu, ...editStamp() });
+      }
+      if (linkedVisit.importedFrom !== 'legacy-sheet') await applyPaymentsToCase(Number(linkedVisit.patientId));
     }
-    U.toast('تم تعديل الدفعة'); overlay.remove();
+    U.toast(docChanged ? `تم تعديل الدفعة — الطبيب بقى ${chosen || 'بدون تحديد'}` : 'تم تعديل الدفعة'); overlay.remove();
     if (onSaved) onSaved();
   });
 };

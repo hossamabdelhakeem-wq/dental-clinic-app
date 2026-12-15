@@ -249,6 +249,7 @@ async function renderPatientProfile(main, patientId) {
   if (!patient) { main.innerHTML = `<div class="error-box">المريض غير موجود</div>`; return; }
   const visits = (await DB.byIndex('visits', 'patientId', patientId)).filter(v => !v.isDeleted).sort((a,b)=>b.date.localeCompare(a.date));
   const payments = await DB.byIndex('payments', 'patientId', patientId);
+  const visitById = new Map(visits.map(v => [Number(v.id), v]));
   const totalServices = visits.reduce((s,v)=>s+Number(v.total||0),0);
   const totalPaid = payments.reduce((s,p)=>s+Number(p.amount||0),0);
   const totalDiscount = visits.reduce((s,v)=>s+Math.max(0,Number(v.subtotal||0)-Number(v.total||0)),0);
@@ -314,11 +315,11 @@ async function renderPatientProfile(main, patientId) {
         <h3>سجل المدفوعات</h3>
         <div class="table-wrap">
           <table class="table table-compact">
-            <thead><tr><th>التاريخ</th><th>المبلغ</th><th>الطريقة</th><th></th></tr></thead>
+            <thead><tr><th>التاريخ</th><th>الطبيب</th><th>المبلغ</th><th>الطريقة</th><th></th></tr></thead>
             <tbody>
-              ${payments.sort((a,b)=>b.date.localeCompare(a.date)).map(p => `<tr>
-                <td>${U.fmtDate(p.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(p))}</div></td><td>${U.money(p.amount)}</td><td>${U.esc(p.method)}</td><td style="white-space:nowrap"><button class="btn btn-sm" data-edit-pay="${p.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del-pay="${p.id}">حذف</button></td>
-              </tr>`).join('') || `<tr><td colspan="4" class="empty-cell">لا توجد مدفوعات</td></tr>`}
+              ${payments.sort((a,b)=>b.date.localeCompare(a.date)).map(p => { const d = paymentDoctorOf(p, visitById); return `<tr>
+                <td>${U.fmtDate(p.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(p))}</div></td><td class="${d.name ? '' : 'text-bad'}">${d.name ? U.esc(d.name) : 'غير منسوبة'}<div class="muted-sm">${d.name ? (d.fromVisit ? 'من الزيارة' : 'على الدفعة') : ''}</div></td><td>${U.money(p.amount)}</td><td>${U.esc(p.method)}</td><td style="white-space:nowrap"><button class="btn btn-sm" data-edit-pay="${p.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del-pay="${p.id}">حذف</button></td>
+              </tr>`; }).join('') || `<tr><td colspan="5" class="empty-cell">لا توجد مدفوعات</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -405,7 +406,7 @@ function printPatientSummary(patient, visits, payments, totals) {
 function exportPatientExcel(patient, visits, payments) {
   U.exportToExcel([
     { name: 'الزيارات', rows: visits.map(v => ({ 'التاريخ': U.fmtDate(v.date), 'نوع الزيارة': v.visitType, 'الإجمالي': v.total, 'المدفوع': v.paid, 'المتبقي': v.remaining })) },
-    { name: 'المدفوعات', rows: payments.map(p => ({ 'التاريخ': U.fmtDate(p.date), 'المبلغ': p.amount, 'الطريقة': p.method })) },
+    { name: 'المدفوعات', rows: payments.map(p => ({ 'التاريخ': U.fmtDate(p.date), 'الطبيب': paymentDoctorOf(p, new Map(visits.map(v => [Number(v.id), v]))).name || 'غير منسوبة', 'المبلغ': p.amount, 'الطريقة': p.method })) },
   ], `بيانات_${patient.fileNumber}.xlsx`);
 }
 
