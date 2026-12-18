@@ -129,6 +129,13 @@ const Assistant = {
       foot: panel.querySelector('#ai-foot'),
     };
 
+    const loginScreen = document.getElementById('login-screen');
+    if (loginScreen) {
+      const syncFab = () => { fab.style.display = loginScreen.style.display === 'none' ? '' : 'none'; };
+      new MutationObserver(syncFab).observe(loginScreen, { attributes: true, attributeFilter: ['style'] });
+      syncFab();
+    }
+
     fab.addEventListener('click', () => this.toggle());
     panel.querySelector('#ai-close-btn').addEventListener('click', () => this.toggle(false));
     panel.querySelector('#ai-send').addEventListener('click', () => this.askFromInput());
@@ -248,6 +255,8 @@ const Assistant = {
   },
 
   async collectFacts() {
+    /* أرقام الفلوس بتظهر بس للي عنده صلاحية المدفوعات — نفس قواعد البرنامج */
+    const canMoney = (typeof canDo === 'function') ? canDo('payments') : true;
     const [visits, payments, patients, appts] = await Promise.all([
       DB.all('visits'), DB.all('payments'), DB.all('patients'), DB.all('appointments')
     ]);
@@ -265,7 +274,9 @@ const Assistant = {
     }).filter(x => x.remaining > 0.5).sort((a, b) => b.remaining - a.remaining);
     const today = U.todayISO();
     const todayAppts = appts.filter(a => a.date === today && a.status !== 'ملغي');
+    if (!canMoney) return { canMoney: false };
     return {
+      canMoney: true,
       unlinkedPayments: { count: unlinked.length, total: Math.round(unlinked.reduce((s, p) => s + Number(p.amount || 0), 0) * 100) / 100 },
       debtors: { count: debtors.length, total: Math.round(debtors.reduce((s, d) => s + d.remaining, 0) * 100) / 100, top: debtors.slice(0, 3) },
       todayAppointments: todayAppts.length
@@ -393,7 +404,7 @@ const Assistant = {
       run: (ctx) => {
         const g = ctx.gate;
         if (g && g.missing.length) return { text: `الخطوة الجاية: ${g.missing[0]} — ${Assistant.explainMissing(g.missing[0]).fix}` };
-        if (ctx.facts.unlinkedPayments && ctx.facts.unlinkedPayments.count) {
+        if (ctx.facts.canMoney !== false && ctx.facts.unlinkedPayments && ctx.facts.unlinkedPayments.count) {
           return { text: `مفيش ناقص في النموذج. بس فيه ${ctx.facts.unlinkedPayments.count} دفعة غير منسوبة لدكتور بقيمة ${U.money(ctx.facts.unlinkedPayments.total)} — دي بتخلي تقرير الأطباء ناقص. اربطها بزيارة أو حدد الدكتور.` };
         }
         return { text: 'مفيش حاجة معلقة على الشاشة دي. لو عايز، اسألني عن المتابعة أو المعمل أو نسبة الدكتور.' };
@@ -452,6 +463,7 @@ const Assistant = {
       id: 'unlinked',
       kw: ['غير منسوبة', 'منسوبة', 'من غير زيارة', 'تقرير الأطباء'],
       run: (ctx) => {
+        if (ctx.facts.canMoney === false) return { text: 'الدفعات محتاجة صلاحية المدفوعات.' };
         const f = ctx.facts.unlinkedPayments || { count: 0, total: 0 };
         return { text: `الدفعة «غير المنسوبة» هي دفعة مش مربوطة بزيارة عليها دكتور. دلوقتي فيه ${f.count} دفعة بقيمة ${U.money(f.total)}. اربطها بزيارة أو حدد الدكتور عليها عشان تدخل في حسابه.` };
       }
@@ -485,6 +497,7 @@ const Assistant = {
       kw: ['النهاردة', 'اليوم', 'فيه ايه', 'فيه إيه', 'ملخص'],
       run: (ctx) => {
         const f = ctx.facts;
+        if (f.canMoney === false) return { text: 'ملخص الفلوس محتاج صلاحية المدفوعات. أقدر أقولك ناقص إيه في الزيارة أو أشرح أي قاعدة.' };
         const parts = [];
         if (f.todayAppointments != null) parts.push(`مواعيد النهاردة: ${f.todayAppointments}`);
         if (f.unlinkedPayments) parts.push(`دفعات غير منسوبة: ${f.unlinkedPayments.count} بقيمة ${U.money(f.unlinkedPayments.total)}`);
@@ -528,6 +541,7 @@ const Assistant = {
   },
 
   async answerBalance(ctx) {
+    if (ctx.facts && ctx.facts.canMoney === false) return { text: 'أرقام الحسابات والمديونيات محتاجة صلاحية المدفوعات. كلّم د. حسام لو محتاجها.' };
     const g = ctx.gate;
     if (g && g.patient) {
       const bal = await caseBalance(await this.patientIdFromGate());
