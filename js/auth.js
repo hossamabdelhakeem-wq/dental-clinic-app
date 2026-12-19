@@ -126,6 +126,9 @@ function loginBranchName() {
 function showLoginScreen() {
   return new Promise((resolve) => {
     const el = document.getElementById('login-screen');
+    /* الشاشة دي ممكن تتعاد بعد مزامنة جابت فرع جديد: بنشيل مستمعين النسخة القديمة الأول */
+    if (typeof AUTH._loginCleanup === 'function') { try { AUTH._loginCleanup(); } catch (e) { } AUTH._loginCleanup = null; }
+    delete el.dataset.touched;
     el.style.display = 'flex';
     let selected = loginPool().length === 1 ? loginPool()[0] : null;
     let pin = '';
@@ -140,6 +143,17 @@ function showLoginScreen() {
     };
     el.addEventListener('pointerdown', skipIntro, { passive: true });
     el.addEventListener('keydown', skipIntro);
+    /* أي تفاعل معناه إن المستخدم بدأ يستخدم الشاشة: بعد كده ممنوع نعيد رسمها فوق إيده */
+    const markTouched = () => { el.dataset.touched = '1'; };
+    el.addEventListener('pointerdown', markTouched, { passive: true });
+    el.addEventListener('keydown', markTouched);
+    AUTH._loginCleanup = () => {
+      document.removeEventListener('keydown', onKey);
+      el.removeEventListener('pointerdown', skipIntro);
+      el.removeEventListener('keydown', skipIntro);
+      el.removeEventListener('pointerdown', markTouched);
+      el.removeEventListener('keydown', markTouched);
+    };
     const clinic = (typeof APP_STATE !== 'undefined' && APP_STATE.clinicInfo && APP_STATE.clinicInfo.name) || '';
     const msg = (t) => { const m = el.querySelector('#login-msg'); if (m) m.textContent = t || ''; };
 
@@ -152,6 +166,7 @@ function showLoginScreen() {
       document.removeEventListener('keydown', onKey);
       el.removeEventListener('pointerdown', skipIntro);
       el.removeEventListener('keydown', skipIntro);
+      AUTH._loginCleanup = null;
       el.classList.remove('login-enter', 'login-fast');
       /* التطبيق بيترسم ورا الشاشة على طول، والشاشة بتنسحب في ربع ثانية */
       el.classList.add('login-exit');
@@ -298,16 +313,46 @@ function startIdleWatch() {
 /* بعد أي مزامنة جابت بيانات: لو ظهر موظفين من جهاز تاني، نطلب الدخول */
 async function onSyncPulled() {
   await loadAuthUsers();
-  if (typeof BRANCH !== 'undefined') { try { await BRANCH.load(); BRANCH.renderSwitcher(); } catch (e) { console.error(e); } }
-  if (AUTH.required && !AUTH.user && !loginVisible()) {
-    U.closeModals();
-    /* جهاز أول مرة: الفروع بتنزل من السحابة بعد الفتح، فبنعرض الاختيار مرة واحدة قبل الدخول */
+  let branchChanged = false;
+  if (typeof BRANCH !== 'undefined') {
+    try {
+      const before = BRANCH.list.map(b => b.syncId + '|' + b.name).join(',');
+      await BRANCH.load();
+      BRANCH.renderSwitcher();
+      branchChanged = before !== BRANCH.list.map(b => b.syncId + '|' + b.name).join(',');
+    } catch (e) { console.error(e); }
+  }
+  if (AUTH.required && !AUTH.user) {
+    const el = document.getElementById('login-screen');
+    const loginUp = loginVisible();
+    const untouched = !!(el && el.dataset.touched !== '1');
+    let gateShown = false;
+    /* جهاز فتح وفيه فرع واحد، وبعدين نزل فرع تاني من السحابة: شاشة الفروع لازم تظهر الأول */
     if (typeof BRANCH !== 'undefined' && !BRANCH.gateShown && BRANCH.needsChoice()) {
-      try { await BRANCH.chooseOnOpen(); } catch (e) { console.error(e); }
+      U.closeModals();
+      try { await BRANCH.chooseOnOpen(); gateShown = true; } catch (e) { console.error(e); }
     }
-    await showLoginScreen();
+    if (!loginUp) {
+      await showLoginScreen();
+    } else if (branchChanged || gateShown) {
+      if (untouched) {
+        /* لسه محدش لمس الشاشة: نعيد رسمها بالفرع الجديد وموظفينه */
+        el.style.display = 'none';
+        await showLoginScreen();
+      } else {
+        /* المستخدم بدأ يكتب: نحدّث اسم الفرع في مكانه بس، مش بنعيد رسم الشاشة فوق إيده */
+        refreshLoginBranchName();
+      }
+    }
     applyUserUI(); route();
   } else applyUserUI();
+}
+
+function refreshLoginBranchName() {
+  const el = document.getElementById('login-screen');
+  if (!el) return;
+  const name = loginBranchName();
+  el.querySelectorAll('.login-branch-name, .login-branch-chip').forEach(n => { n.textContent = name; });
 }
 
 /* منع فتح نوافذ الإضافة/التعديل لمن لا يملك الصلاحية (حتى لو جه من زرار داخل شاشة تانية) */
