@@ -129,6 +129,7 @@ async function anCollect() {
   const topOpCatToday = [...opByCatToday.entries()].sort((a, b) => b[1] - a[1])[0] || null;
 
   return {
+    raw: { today: cToday, yesterday: cYest, week: cWeek, month: cMonth, prevSame: cPrevSame },
     today, yesterday, lastWeek, curMk, prevMk, monthFrom, prevSameTo, dom,
     day: metrics(cToday), yest: metrics(cYest), week: metrics(cWeek),
     month: metrics(cMonth), prevSame: metrics(cPrevSame),
@@ -140,6 +141,43 @@ async function anCollect() {
     trend, topServices, busiestWeekday, busiestDates, topOpCat, topOpCatToday,
     weekDays, payByDay,
   };
+}
+
+/* ---------- تطابق الأرقام ----------
+   الصافي لازم يساوي الإيراد ناقص التلاتة (معمل ومواد + مدفوعات الأطباء + تشغيل).
+   لو حصل أي انحراف، الشاشة بترفض تعرض الشهر بدل ما تعرض أرقام مش متطابقة. */
+function anReconcile(c) {
+  const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
+  const income = r2(c.income);
+  const parts = [r2(c.direct), r2(c.doctorPaid), r2(c.opTotal)];
+  const net = r2(c.net);
+  const sum = r2(income - parts[0] - parts[1] - parts[2]);
+  return { income, parts, net, sum, diff: r2(net - sum), ok: Math.abs(net - sum) < 0.02 };
+}
+/* سطر المعادلة اللي بيتعرض تحت الكروت — عشان الرقم يبقى مقروء ومتتبّع بنظرة */
+function anNum(n) {
+  return (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('ar-EG', { maximumFractionDigits: 2 });
+}
+function anEqHTML(rc, compact) {
+  const cur = APP_STATE.currency;
+  if (compact) {
+    const spend = anR2(rc.parts[0] + rc.parts[1] + rc.parts[2]);
+    return `<div class="an-eq">
+      <span class="an-eq-l">حساب الصافي: الإيراد المحصّل − المصروفات المدفوعة</span>
+      <span class="an-eq-f" dir="ltr">${anNum(rc.income)} − ${anNum(spend)} <span class="an-eq-r">= <b>${anNum(rc.net)}</b> ${cur}</span></span>
+    </div>`;
+  }
+  return `<div class="an-eq">
+    <span class="an-eq-l">حساب الصافي: الإيراد − معمل ومواد − مدفوعات الأطباء − مصروفات تشغيل</span>
+    <span class="an-eq-f" dir="ltr">${anNum(rc.income)} − ${anNum(rc.parts[0])} − ${anNum(rc.parts[1])} − ${anNum(rc.parts[2])} <span class="an-eq-r">= <b>${anNum(rc.net)}</b> ${cur}</span></span>
+  </div>`;
+}
+function anBrokenHTML(rc, what) {
+  return `<div class="an-broken">
+    <b>الأرقام مش متطابقة — الشاشة وقفت ومش هتعرض ${what}.</b>
+    <div>الإيراد ${U.money(rc.income)} − ${U.money(rc.parts[0])} − ${U.money(rc.parts[1])} − ${U.money(rc.parts[2])} = ${U.money(rc.sum)}، لكن الصافي المسجل ${U.money(rc.net)} (فرق ${U.money(rc.diff)}).</div>
+    <div class="muted-sm">مش هينفع أعرض أرقام مش متطابقة. لازم الحساب يرجع من دورة الحسابات نفسها.</div>
+  </div>`;
 }
 
 /* ---------- التعليق: تخزين + موديل + بديل محلي ---------- */
@@ -271,7 +309,13 @@ Views.analysis = async function (main, param, query) {
       </div>
     </div>`;
 
-  const dayHTML = `
+  const rcDay = anReconcile(f.raw.today);
+  const rcMonth = anReconcile(f.raw.month);
+  /* كل رقم في الشاشة (الكروت والنسب والتعليق) بياخد من نفس كائن المطابقة ده */
+  f.day = { ...f.day, income: rcDay.income, expenses: anR2(rcDay.parts[0] + rcDay.parts[1] + rcDay.parts[2]), net: rcDay.net, direct: rcDay.parts[0], doctorPaid: rcDay.parts[1], op: rcDay.parts[2] };
+  f.month = { ...f.month, income: rcMonth.income, direct: rcMonth.parts[0], doctorPaid: rcMonth.parts[1], op: rcMonth.parts[2], net: rcMonth.net };
+
+  const dayHTML = !rcDay.ok ? anBrokenHTML(rcDay, 'أرقام النهاردة') : `
     <h3 class="section-title">النهاردة ${U.fmtDate(f.today)} — ${anWeekday(f.today)}</h3>
     <div class="an-cmp card">
       ${row('الإيراد المحصّل', f.day.income, f.yest.income, f.week.income, true)}
@@ -280,7 +324,8 @@ Views.analysis = async function (main, param, query) {
       ${row('المصروفات المدفوعة', f.day.expenses, f.yest.expenses, f.week.expenses, true)}
       ${row('الصافي', f.day.net, f.yest.net, f.week.net, true)}
     </div>
-    <p class="muted-sm an-note">الإيراد = الدفعات بتاريخ الاستلام. المصروفات = اللي اتدفع فعلًا (معمل ومواد + مدفوعات الأطباء + تشغيل). الصافي بنفس دورة الحسابات.</p>
+    ${anEqHTML(rcDay, true)}
+    <p class="muted-sm an-note">الإيراد = الدفعات بتاريخ الاستلام. المصروفات = اللي اتدفع فعلًا. الصافي بنفس دورة الحسابات.</p>
 
     <h3 class="section-title">إيراد آخر ٧ أيام</h3>
     <div class="card">
@@ -288,7 +333,7 @@ Views.analysis = async function (main, param, query) {
     </div>`;
 
   /* ---- الشهر ---- */
-  const pcts = cycPercents([f.month.direct, f.month.doctorPaid, f.month.op, Math.max(0, f.month.net)], f.month.income);
+  const pcts = cycPercents([rcMonth.parts[0], rcMonth.parts[1], rcMonth.parts[2], Math.max(0, rcMonth.net)], rcMonth.income);
   const pctOf = (i) => (f.month.income > 0 ? pcts[i].toFixed(1) + '%' : '—');
   const dP = anPct(f.month.income, f.prevSame.income);
   const trendRows = f.trend.map((t, i) => {
@@ -302,15 +347,16 @@ Views.analysis = async function (main, param, query) {
     </tr>`;
   }).join('');
 
-  const monthHTML = `
+  const monthHTML = !rcMonth.ok ? anBrokenHTML(rcMonth, 'أرقام الشهر') : `
     <h3 class="section-title">${anMonthLabel(f.curMk)} — من ${U.fmtDate(f.monthFrom)} لـ ${U.fmtDate(f.today)}</h3>
     <div class="summary-cards an-cards">
-      <div class="stat-card kpi kpi-good"><div class="stat-label">الإيراد المحصّل</div><div class="stat-value">${U.money(f.month.income)}</div></div>
-      <div class="stat-card kpi kpi-bad"><div class="stat-label">معمل ومواد على الحالات</div><div class="stat-value">${U.money(f.month.direct)}</div></div>
-      <div class="stat-card kpi kpi-doc"><div class="stat-label">مدفوعات الأطباء (فعلي)</div><div class="stat-value">${U.money(f.month.doctorPaid)}</div></div>
-      <div class="stat-card kpi kpi-op"><div class="stat-label">مصروفات تشغيل</div><div class="stat-value">${U.money(f.month.op)}</div></div>
-      <div class="stat-card kpi kpi-net an-net-card"><div class="stat-label">صافي الربح</div><div class="stat-value ${f.month.net < 0 ? 'stat-bad' : 'stat-good'}">${U.money(f.month.net)}</div></div>
+      <div class="stat-card kpi kpi-good"><div class="stat-label">الإيراد المحصّل</div><div class="stat-value">${U.money(rcMonth.income)}</div></div>
+      <div class="stat-card kpi kpi-bad"><div class="stat-label">معمل ومواد على الحالات</div><div class="stat-value">${U.money(rcMonth.parts[0])}</div></div>
+      <div class="stat-card kpi kpi-doc"><div class="stat-label">مدفوعات الأطباء (فعلي)</div><div class="stat-value">${U.money(rcMonth.parts[1])}</div></div>
+      <div class="stat-card kpi kpi-op"><div class="stat-label">مصروفات تشغيل</div><div class="stat-value">${U.money(rcMonth.parts[2])}</div></div>
+      <div class="stat-card kpi kpi-net an-net-card"><div class="stat-label">صافي الربح</div><div class="stat-value ${rcMonth.net < 0 ? 'stat-bad' : 'stat-good'}">${U.money(rcMonth.net)}</div></div>
     </div>
+    ${anEqHTML(rcMonth)}
 
     <div class="card">
       <div class="card-header-row"><h3>وين رايح الإيراد</h3><span class="muted-sm">مقارنة بنفس أيام الشهر اللي فات: ${dP == null ? 'مفيش بيانات' : '<bdi dir="ltr">' + anPctText(dP) + '</bdi>'}</span></div>
@@ -377,7 +423,6 @@ Views.analysis = async function (main, param, query) {
     <div class="an-ai" id="an-ai">
       <div class="an-ai-head"><span class="an-ai-ico">✦</span><b>قراءة الأرقام</b><span class="an-ai-src" id="an-ai-src">…</span></div>
       <div class="an-ai-body" id="an-ai-body">بيقرا الأرقام…</div>
-      <div class="an-ai-foot" id="an-ai-foot">التعليق بيتكتب مرة ويتخزن، وبيتعاد لما الأرقام تتغير — مش مع كل سطر.</div>
     </div>
 
     ${tab === 'day' ? dayHTML : monthHTML}
@@ -393,22 +438,15 @@ Views.analysis = async function (main, param, query) {
   /* التعليق بيتحسب بعد ما الشاشة ترسم — الشاشة ما بتستناش الموديل */
   const aiBody = main.querySelector('#an-ai-body');
   const aiSrc = main.querySelector('#an-ai-src');
-  const aiFoot = main.querySelector('#an-ai-foot');
-  const stamp = () => {
-    const t = new Date();
-    return t.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
-  };
+  const stamp = () => new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
   try {
     const c = await anCommentary(tab, f);
     if (!aiBody || !document.body.contains(aiBody)) return;
     aiBody.innerHTML = anFmtText(c.text);
-    aiSrc.textContent = (c.src === 'model' ? 'من الموديل' : 'من الأرقام') + ' · ' + stamp();
-    aiFoot.textContent = c.src === 'model'
-      ? 'التعليق بيتكتب مرة ويتخزن، وبيتعاد لما الأرقام تتغير — بحد أقصى ٨ مرات في اليوم.'
-      : 'التعليق مكتوب من الأرقام نفسها (مفيش بروكسي موديل متظبط) — وبيتخزن وبيتعاد لما الأرقام تتغير.';
+    aiSrc.textContent = stamp();
   } catch (e) {
     if (aiBody) aiBody.innerHTML = anFmtText(tab === 'day' ? anDayLocal(f) : anMonthLocal(f));
-    if (aiSrc) aiSrc.textContent = 'من الأرقام · ' + stamp();
+    if (aiSrc) aiSrc.textContent = stamp();
   }
 
   /* تحديث ذاتي: أي تغيير في البيانات يعيد رسم الشاشة لو هي المفتوحة */
@@ -473,7 +511,15 @@ document.addEventListener('visibilitychange', () => {
   .stat-card.kpi-op{border-top-color:var(--warn)}
   .an-page{padding-bottom:84px}
   .an-note{margin:-4px 0 6px}
-  .an-cards .stat-card.kpi .stat-value{font-size:19px}
+  .an-cards .stat-card.kpi .stat-value{font-size:22px;letter-spacing:.2px}
+  .an-eq{background:#fff;border:1px solid var(--border);border-radius:12px;padding:12px 16px;margin:12px 0 6px;display:flex;flex-direction:column;gap:6px}
+  .an-eq-l{font-size:11.5px;color:var(--muted)}
+  .an-eq-f{font-size:13.5px;font-weight:700;color:#33415c;white-space:normal;direction:ltr;text-align:right}
+  .an-eq-r{white-space:nowrap;color:var(--navy)}
+  .an-eq-r b{font-size:15px}
+  .an-eq-f b{color:var(--navy)}
+  .an-eq-s{font-size:10.5px;color:var(--muted)}
+  .an-broken{background:#fdeaea;border:1px solid #f3c4c4;color:#8f2f2f;border-radius:12px;padding:14px 16px;font-size:13px;line-height:1.9;display:flex;flex-direction:column;gap:6px}
   .an-busy{margin:0 0 10px;font-size:13px}
   .an-days{display:flex;gap:8px;flex-wrap:wrap}
   .an-day{background:#f4f6fb;border-radius:10px;padding:8px 12px;font-size:12px;display:flex;flex-direction:column;gap:2px}
