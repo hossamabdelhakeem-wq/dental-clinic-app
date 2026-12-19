@@ -6,11 +6,12 @@
    ========================================================= */
 
 const DB_NAME = 'dental_clinic_db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 let dbInstance = null;
 
 /* الجداول اللي بتتزامن مع السحابة (كل حاجة ماعدا الإعدادات المحلية البحتة) */
 const SYNCED_STORES = [
+  'branches',
   'patients','appointments','visits','visitServices','services','serviceCategories',
   'payments','expenses','expenseCategories','visitTypes','paymentMethods',
   'appointmentStatuses','patientSources','drugs','prescriptions','prescriptionItems',
@@ -19,6 +20,7 @@ const SYNCED_STORES = [
 ];
 
 const STORES = [
+  { name: 'branches', keyPath: 'id', autoIncrement: true, indexes: [['syncId','syncId']] },
   { name: 'patients', keyPath: 'id', autoIncrement: true, indexes: [['fileNumber','fileNumber',{unique:true}],['fullName','fullName'],['phone','phone'],['syncId','syncId']] },
   { name: 'appointments', keyPath: 'id', autoIncrement: true, indexes: [['patientId','patientId'],['date','date'],['syncId','syncId']] },
   { name: 'visits', keyPath: 'id', autoIncrement: true, indexes: [['patientId','patientId'],['date','date'],['syncId','syncId']] },
@@ -60,10 +62,22 @@ function openDB() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
+      const upTx = e.target.transaction;
       STORES.forEach(s => {
+        let store;
         if (!db.objectStoreNames.contains(s.name)) {
-          const store = db.createObjectStore(s.name, { keyPath: s.keyPath, autoIncrement: s.autoIncrement });
+          store = db.createObjectStore(s.name, { keyPath: s.keyPath, autoIncrement: s.autoIncrement });
           s.indexes.forEach(([idxName, keyPath, opts]) => store.createIndex(idxName, keyPath, opts || {}));
+        } else {
+          store = upTx.objectStore(s.name);
+          s.indexes.forEach(([idxName, keyPath, opts]) => {
+            const cur = store.indexNames.contains(idxName) ? store.index(idxName) : null;
+            const wantUnique = !!(opts && opts.unique);
+            /* الإصدار 4: اسم الصنف في المخزون بقى مش فريد على مستوى الجهاز،
+               لأن نفس الصنف ممكن يتسجل في أكتر من فرع. */
+            if (cur && !!cur.unique !== wantUnique) { store.deleteIndex(idxName); store.createIndex(idxName, keyPath, opts || {}); }
+            else if (!cur) store.createIndex(idxName, keyPath, opts || {});
+          });
         }
       });
     };
@@ -76,13 +90,71 @@ function tx(storeNames, mode = 'readonly') {
   return dbInstance.transaction(storeNames, mode);
 }
 
+/* ---------- فلتر الفرع ---------- */
+function branchOfRecord(rec) { return (rec && rec.branchId) || DEFAULT_BRANCH_SYNCID; }
+function branchScoped(store) { return BRANCH_SCOPED_STORES.includes(store); }
+function branchVisible(store, rec) {
+  if (!branchScoped(store) || !rec) return true;
+  if (typeof BRANCH === 'undefined') return true;
+  const vis = BRANCH.visibleIds();
+  if (!vis) return true;                       /* عرض مجمّع: كل الفروع */
+  const b = branchOfRecord(rec);
+  if (store === 'users') {
+    /* حسابات المدير بتفضل ظاهرة في كل الفروع عشان يقدر يدخل من أي جهاز */
+    return vis.includes(b) || rec.allBranches === true;
+  }
+  return vis.includes(b);
+}
+function branchFilter(store, rows) {
+  if (!branchScoped(store) || typeof BRANCH === 'undefined') return rows;
+  if (!BRANCH.visibleIds()) return rows;
+  return rows.filter(r => branchVisible(store, r));
+}
+/* ختم الفرع على أي سجل جديد. السجل اللي جاي من المزامنة أو من ملف استعادة ومعه فرع
+   بيفضل على فرعه (بنستخدم rawPut في الحالات دي)، والختم هنا للسجلات اللي بتتدخل من الشاشات. */
+function branchStamp(store, obj) {
+  if (!branchScoped(store) || !obj || obj.branchId) return obj;
+  if (typeof BRANCH === 'undefined') return { ...obj, branchId: DEFAULT_BRANCH_SYNCID };
+  if (BRANCH.current === BRANCH.ALL) {
+    const e = new Error('اختار فرع الأول — العرض المجمّع للقراءة بس');
+    e.isBranch = true;
+    throw e;
+  }
+  return { ...obj, branchId: BRANCH.current || DEFAULT_BRANCH_SYNCID };
+}
+
 const DB = {
   async init() {
     await openDB();
     await ensureDefaults();
   },
 
-  add(store, obj, opts = {}) {
+  /* ================= قراءة وكتابة خام =================
+     بتتخطى فلتر الفرع وختمه. تُستخدم جوه المزامنة والنسخ الاحتياطي بس،
+     مش من الشاشات. */
+  rawAll(store) {
+    return new Promise((resolve, reject) => {
+      const r = tx(store).objectStore(store).getAll();
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  },
+  rawGet(store, key) {
+    return new Promise((resolve, reject) => {
+      const r = tx(store).objectStore(store).get(key);
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  },
+  rawByIndex(store, indexName, value) {
+    return new Promise((resolve, reject) => {
+      const idx = tx(store).objectStore(store).index(indexName);
+      const r = idx.getAll(value);
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  },
+  rawAdd(store, obj, opts = {}) {
     return new Promise((resolve, reject) => {
       if (SYNCED_STORES.includes(store) && !opts.skipMeta) {
         obj = { ...obj, syncId: obj.syncId || uuid(), updatedAt: new Date().toISOString(), _dirty: true };
@@ -93,7 +165,7 @@ const DB = {
       r.onerror = () => reject(r.error);
     });
   },
-  put(store, obj, opts = {}) {
+  rawPut(store, obj, opts = {}) {
     return new Promise((resolve, reject) => {
       if (SYNCED_STORES.includes(store) && !opts.skipMeta) {
         obj = { ...obj, syncId: obj.syncId || uuid(), updatedAt: new Date().toISOString(), _dirty: true };
@@ -104,41 +176,51 @@ const DB = {
       r.onerror = () => reject(r.error);
     });
   },
-  get(store, key) {
-    return new Promise((resolve, reject) => {
-      const r = tx(store).objectStore(store).get(key);
-      r.onsuccess = () => resolve(r.result);
-      r.onerror = () => reject(r.error);
-    });
-  },
-  async delete(store, key, opts = {}) {
-    if (!opts.skipTombstone && store !== 'tombstones' && typeof requirePerm === 'function') requirePerm('delete');
-    if (SYNCED_STORES.includes(store) && !opts.skipTombstone) {
-      const existing = await DB.get(store, key);
-      if (existing && existing.syncId) {
-        await DB.add('tombstones', { store, syncId: existing.syncId, deletedAt: new Date().toISOString() });
-      }
-    }
+  rawDelete(store, key, opts = {}) {
     return new Promise((resolve, reject) => {
       const r = tx(store, 'readwrite').objectStore(store).delete(key);
       r.onsuccess = () => { if (!opts.skipNotify && SYNCED_STORES.includes(store) && typeof onLocalChange === 'function') onLocalChange(); resolve(); };
       r.onerror = () => reject(r.error);
     });
   },
-  all(store) {
-    return new Promise((resolve, reject) => {
-      const r = tx(store).objectStore(store).getAll();
-      r.onsuccess = () => resolve(r.result);
-      r.onerror = () => reject(r.error);
-    });
+
+  /* ================= الواجهة العادية =================
+     كل قراءة فيها بتحترم الفرع الحالي، وكل كتابة بتتختم بالفرع الحالي. */
+  async add(store, obj, opts = {}) {
+    if (!opts.skipBranch) obj = branchStamp(store, obj);
+    return this.rawAdd(store, obj, opts);
   },
-  byIndex(store, indexName, value) {
-    return new Promise((resolve, reject) => {
-      const idx = tx(store).objectStore(store).index(indexName);
-      const r = idx.getAll(value);
-      r.onsuccess = () => resolve(r.result);
-      r.onerror = () => reject(r.error);
-    });
+  async put(store, obj, opts = {}) {
+    if (!opts.skipBranch) obj = branchStamp(store, obj);
+    return this.rawPut(store, obj, opts);
+  },
+  async get(store, key) {
+    const rec = await this.rawGet(store, key);
+    return (rec && branchVisible(store, rec)) ? rec : undefined;
+  },
+  async delete(store, key, opts = {}) {
+    if (!opts.skipBranch && branchScoped(store)) {
+      const existing = await this.rawGet(store, key);
+      if (existing && !branchVisible(store, existing)) {
+        const e = new Error('السجل ده بتاع فرع تاني');
+        e.isBranch = true;
+        throw e;
+      }
+    }
+    if (!opts.skipTombstone && store !== 'tombstones' && typeof requirePerm === 'function') requirePerm('delete');
+    if (SYNCED_STORES.includes(store) && !opts.skipTombstone) {
+      const existing = await this.rawGet(store, key);
+      if (existing && existing.syncId) {
+        await this.rawAdd('tombstones', { store, syncId: existing.syncId, deletedAt: new Date().toISOString() });
+      }
+    }
+    return this.rawDelete(store, key, opts);
+  },
+  async all(store) {
+    return branchFilter(store, await this.rawAll(store));
+  },
+  async byIndex(store, indexName, value) {
+    return branchFilter(store, await this.rawByIndex(store, indexName, value));
   },
   clear(store) {
     return new Promise((resolve, reject) => {
@@ -161,13 +243,25 @@ async function nextSequence(name) {
   return cur;
 }
 function formatSeq(prefix, n) { return `${prefix}-${String(n).padStart(5, '0')}`; }
+/* عدّاد كل فرع لوحده. الفرع الافتراضي بيكمل على العدّاد القديم (عشان أرقام الملفات ماتتغيرش)،
+   وأي فرع جديد بيبدأ من 1 بكوده الخاص. */
+function branchCounterKey(base) {
+  const cur = (typeof BRANCH !== 'undefined') ? BRANCH.current : DEFAULT_BRANCH_SYNCID;
+  return (!cur || cur === DEFAULT_BRANCH_SYNCID || cur === 'ALL') ? base : `${base}:${cur}`;
+}
+function branchFilePrefix() {
+  if (typeof BRANCH === 'undefined') return 'P';
+  const cur = BRANCH.current === BRANCH.ALL ? DEFAULT_BRANCH_SYNCID : BRANCH.current;
+  return BRANCH.codeOf(cur) || 'P';
+}
 async function nextFileNumber() {
   // بيتخطى أي رقم ملف مستخدم بالفعل (مثلًا بعد استرجاع نسخة احتياطية أو بيانات مستوردة)
   let fn;
-  do { fn = formatSeq('P', await nextSequence('patient')); } while ((await DB.byIndex('patients', 'fileNumber', fn)).length);
+  const prefix = branchFilePrefix();
+  do { fn = formatSeq(prefix, await nextSequence(branchCounterKey('patient'))); } while ((await DB.byIndex('patients', 'fileNumber', fn)).length);
   return fn;
 }
-async function nextRxNumber() { return formatSeq('RX', await nextSequence('rx')); }
+async function nextRxNumber() { return formatSeq(branchFilePrefix() === 'P' ? 'RX' : 'RX' + branchFilePrefix(), await nextSequence(branchCounterKey('rx'))); }
 
 async function ensureDefaults() {
   const clinicInfo = await DB.get('settings', 'clinicInfo');
@@ -249,7 +343,8 @@ async function ensureDefaults() {
       { drugName: 'Cataflam', dose: '1 قرص', frequency: '3 مرات يوميًا', duration: '3 أيام', route: 'عن طريق الفم', instructions: 'بعد الأكل' },
     ]},
   ]);
-  const doctors = await DB.all('doctors');
+  /* الأطباء بيتزرعوا مرة واحدة للجهاز كله، مش لكل فرع */
+  const doctors = await DB.rawAll('doctors');
   if (doctors.length === 0) await DB.add('doctors', { name: 'د/ حسام عبدالحكيم عوض الشاهين', active: true });
 }
 
@@ -302,11 +397,13 @@ async function loadDemoData() {
 }
 
 async function deleteDemoData() {
-  // Demo data is identified by absence of a distinguishing "real" flag; simplest safe approach:
-  // clear everything except settings/lists, since demo is meant to be tried on a fresh install.
+  /* بيمسح سجلات الفرع اللي انت واقف عليه بس — مش كل الفروع */
   const stores = ['patients','appointments','visits','visitServices','payments','expenses','prescriptions','prescriptionItems','treatmentPlans'];
-  for (const s of stores) await DB.clear(s);
+  for (const s of stores) {
+    const rows = await DB.all(s);
+    for (const r of rows) await DB.delete(s, r.id);
+  }
   const counters = await DB.get('settings', 'counters');
-  counters.value.patient = 0; counters.value.rx = 0;
-  await DB.put('settings', counters);
+  const key = branchCounterKey('patient');
+  if (counters) { counters.value[key] = 0; counters.value[branchCounterKey('rx')] = 0; await DB.put('settings', counters); }
 }
