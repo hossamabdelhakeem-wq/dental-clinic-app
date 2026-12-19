@@ -305,6 +305,8 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       if (bar) bar.textContent = miss.length ? ('ناقص: ' + miss.join(' · ')) : 'كل البيانات اتكتبت — تقدر تحفظ';
       const barBox = overlay.querySelector('#visit-gate-bar');
       if (barBox) barBox.classList.toggle('gate-ok', miss.length === 0);
+      /* المساعد بيقرا نفس الناقص ده — مصدر واحد للحقيقة */
+      if (typeof Assistant !== 'undefined') Assistant.setGate('visit', miss, overlay);
     };
     window.__visitUpdateGate = updateGate;
 

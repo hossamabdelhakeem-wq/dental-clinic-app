@@ -50,6 +50,7 @@ Views.settings = async function(main, param) {
     <div class="card" id="rx-template-card"></div>
     <div class="card" id="users-card"></div>
     <div class="card" id="sync-card"></div>
+    <div class="card" id="assistant-card"></div>
   `;
   main.querySelector('#save-clinic-info').addEventListener('click', async () => {
     const data = Object.fromEntries(new FormData(main.querySelector('#clinic-info-form')).entries());
@@ -72,6 +73,7 @@ Views.settings = async function(main, param) {
   renderRxTemplateCard(main.querySelector('#rx-template-card'));
   renderUsersCard(main.querySelector('#users-card'));
   renderSyncCard(main.querySelector('#sync-card'));
+  if (typeof Assistant !== 'undefined') Assistant.renderSettingsCard(main.querySelector('#assistant-card'));
 };
 
 async function renderSyncCard(container) {

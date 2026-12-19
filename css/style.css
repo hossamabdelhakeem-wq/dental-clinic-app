@@ -667,3 +667,107 @@ a.stat-card { display: block; color: inherit; text-decoration: none; }
   padding: 7px 10px; cursor: pointer; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font: inherit; color: inherit; }
 .rel-result:hover { border-color: var(--accent); }
 .rel-result.selected { border-color: var(--accent); background: #eef4ff; }
+
+/* =========================================================
+   المساعد داخل السيستم
+   زر عايم + لوحة على اليسار، فوق أي مودال مفتوح
+   ========================================================= */
+.ai-fab {
+  position: fixed; bottom: 20px; left: 20px; z-index: 9400;
+  width: 54px; height: 54px; border-radius: 50%; border: 0; cursor: pointer;
+  background: linear-gradient(160deg, var(--navy), #1b4a6f);
+  color: #fff; font-size: 22px; line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 10px 24px rgba(15,38,71,.28), 0 0 0 3px rgba(201,150,42,.35);
+  transition: transform .16s ease, box-shadow .16s ease;
+  font-family: inherit;
+}
+.ai-fab:hover { transform: translateY(-2px); box-shadow: 0 14px 28px rgba(15,38,71,.32), 0 0 0 3px rgba(201,150,42,.55); }
+.ai-fab-active { transform: translateY(-2px) scale(.96); }
+.ai-fab-alert { box-shadow: 0 10px 24px rgba(15,38,71,.28), 0 0 0 3px rgba(224,161,0,.75); }
+.ai-fab-icon { font-size: 24px; margin-top: -2px; }
+.ai-fab-badge {
+  position: absolute; top: -3px; right: -3px; min-width: 20px; height: 20px; padding: 0 5px;
+  background: var(--warn); color: #241c00; border-radius: 999px; font-size: 11.5px; font-weight: 800;
+  display: flex; align-items: center; justify-content: center; border: 2px solid #fff;
+}
+.ai-fab-badge[hidden] { display: none; }
+
+.ai-panel {
+  position: fixed; bottom: 20px; left: 86px; z-index: 9450;
+  width: 392px; max-width: calc(100vw - 32px); height: min(600px, calc(100vh - 40px));
+  background: #fff; border: 1px solid var(--border); border-radius: 18px;
+  box-shadow: 0 24px 60px rgba(16,24,40,.22);
+  display: flex; flex-direction: column; overflow: hidden;
+  animation: aiIn .18s ease;
+}
+.ai-panel[hidden] { display: none; }
+@keyframes aiIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+
+.ai-head {
+  background: linear-gradient(120deg, var(--navy), #1c4a63); color: #fff;
+  padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.ai-head-title { display: flex; align-items: center; gap: 8px; font-size: 14.5px; }
+.ai-head-title b { font-size: 15px; letter-spacing: .2px; }
+.ai-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px rgba(31,157,107,.22); }
+.ai-dot-cloud { background: #6fb1ff; box-shadow: 0 0 0 3px rgba(111,177,255,.25); }
+.ai-mode { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,.16); }
+.ai-mode-cloud { background: rgba(111,177,255,.25); }
+.ai-head-actions { display: flex; gap: 4px; }
+.ai-icon-btn {
+  background: rgba(255,255,255,.12); color: #fff; border: 0; border-radius: 8px;
+  width: 28px; height: 28px; cursor: pointer; font-size: 13px; font-family: inherit;
+}
+.ai-icon-btn:hover { background: rgba(255,255,255,.24); }
+
+.ai-body { flex: 1; overflow-y: auto; padding: 12px 12px 6px; background: #f7f9fc; }
+.ai-context { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px; margin-bottom: 10px; }
+.ai-context-blocked { background: #fdf6e7; border-color: #f0e0b6; }
+.ai-context-title { font-weight: 800; color: var(--navy); font-size: 13px; }
+.ai-context-blocked .ai-context-title { color: #8a6414; }
+.ai-context-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+.ai-msg { margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
+.ai-msg-me { align-items: flex-start; }
+.ai-msg-bot { align-items: stretch; }
+.ai-bubble { border-radius: 14px; padding: 9px 12px; font-size: 13px; line-height: 1.85; }
+.ai-msg-me .ai-bubble { background: var(--navy); color: #fff; max-width: 88%; border-bottom-left-radius: 4px; }
+.ai-msg-bot .ai-bubble { background: #fff; border: 1px solid var(--border); color: var(--text); border-bottom-right-radius: 4px; }
+
+.ai-card { background: #fff; border: 1px solid var(--border); border-right: 3px solid var(--gold); border-radius: 12px; padding: 9px 11px; }
+.ai-card-title { font-weight: 800; font-size: 12.5px; color: var(--navy); margin-bottom: 3px; }
+.ai-card-body { font-size: 12px; line-height: 1.85; color: #44506b; }
+.ai-card-btn {
+  margin-top: 7px; background: #eef4ff; color: #2453a6; border: 1px solid #cfe0ff;
+  border-radius: 8px; padding: 5px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer; font-family: inherit;
+}
+.ai-card-btn:hover { background: #e2ecff; }
+.ai-note { font-size: 11.5px; color: #8a6414; background: #fdf6e7; border: 1px solid #f0e0b6; border-radius: 9px; padding: 6px 9px; }
+.ai-typing { font-size: 12px; color: var(--muted); padding: 2px 6px 10px; }
+
+.ai-chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px 0; background: #fff; border-top: 1px solid #eef1f6; }
+.ai-chip {
+  background: #f2f5fb; border: 1px solid #e0e6f0; color: #33415c; border-radius: 999px;
+  padding: 5px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer; font-family: inherit;
+}
+.ai-chip:hover { background: #e8eefb; border-color: #c9d8f2; color: var(--navy); }
+
+.ai-input-row { display: flex; gap: 8px; padding: 10px 12px 6px; background: #fff; }
+.ai-input-row .input { flex: 1; }
+.ai-foot { font-size: 10.5px; color: var(--muted); padding: 0 12px 10px; background: #fff; line-height: 1.7; }
+
+/* وميض على الحقل اللي المساعد بيوديك له */
+.ai-flash { animation: aiFlash 1.3s ease; border-radius: 8px; }
+@keyframes aiFlash { 0%,100% { box-shadow: 0 0 0 0 rgba(201,150,42,0); } 30% { box-shadow: 0 0 0 4px rgba(201,150,42,.55); } }
+
+@media (max-width: 720px) {
+  .ai-panel { left: 8px; right: 8px; width: auto; bottom: 84px; height: min(70vh, 560px); }
+  .ai-fab { bottom: 16px; left: 16px; }
+}
+
+/* لما المساعد يبقى مفتوح، النافذة المنبثقة تزحف يمين شوية عشان ما تتغطاش */
+body.ai-open .modal-overlay { padding-left: 424px; }
+@media (max-width: 1200px) { body.ai-open .modal-overlay { padding-left: 20px; } }
+.ai-context-ok { background: #eaf7ef; border-color: #bfe3d0; }
+.ai-context-ok .ai-context-title { color: #17694a; }
