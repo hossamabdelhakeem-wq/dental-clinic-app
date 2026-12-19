@@ -771,3 +771,25 @@ body.ai-open .modal-overlay { padding-left: 424px; }
 @media (max-width: 1200px) { body.ai-open .modal-overlay { padding-left: 20px; } }
 .ai-context-ok { background: #eaf7ef; border-color: #bfe3d0; }
 .ai-context-ok .ai-context-title { color: #17694a; }
+
+/* ---------- الفروع ---------- */
+.branch-switch { display: flex; align-items: center; }
+.branch-select {
+  border: 1px solid transparent; background: #f2f5f9; color: var(--text);
+  border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 13px; font-weight: 700;
+  cursor: pointer; max-width: 42vw;
+}
+.branch-select:focus { outline: none; border-color: var(--accent); background: #fff; }
+.branch-chip {
+  display: inline-flex; align-items: center; gap: 5px; background: #eef1f8; color: var(--accent);
+  border-radius: 999px; padding: 6px 12px; font-size: 12.5px; font-weight: 700; white-space: nowrap;
+}
+.branch-sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; }
+.branch-banner {
+  background: #eef4ff; border: 1px solid #cddcff; color: #23407a;
+  border-radius: var(--radius); padding: 10px 14px; font-size: 13px; line-height: 1.75; margin-bottom: 14px;
+}
+@media (max-width: 640px) {
+  .branch-select { font-size: 12px; padding: 6px 10px; max-width: 34vw; }
+  .branch-chip { font-size: 11.5px; padding: 5px 9px; }
+}
