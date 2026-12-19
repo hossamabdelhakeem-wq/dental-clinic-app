@@ -109,6 +109,116 @@ const AssistantStats = {
     if (lines.length < 3) {
       lines = c.visitServices.filter(l => c.visitById.get(Number(l.visitId)));
       scope = 'كل الفترات المسجلة (الشهر ده لسه فيه بيانات قليلة)';
+   assistant-stats.js — تحليل بيانات العيادة
+   كل رقم هنا بيتحسب من سجلات البرنامج نفسه (زيارات، دفعات،
+   مصروفات، خدمات)، وكل إجابة بتقول الفترة والمصدر بتاعها
+   عشان د. حسام يقدر يراجعها. لو البيانات قليلة، بيقول قليلة
+   ومش بيطلّع رقم من الهوا.
+   ========================================================= */
+
+const AssistantStats = {
+  _cache: null,
+
+  async load() {
+    if (this._cache) return this._cache;
+    const [visits, payments, expenses, patients, visitServices, appointments, doctors, expenseCategories] = await Promise.all([
+      DB.all('visits'), DB.all('payments'), DB.all('expenses'), DB.all('patients'),
+      DB.all('visitServices'), DB.all('appointments'), DB.all('doctors'), DB.all('expenseCategories')
+    ]);
+    const live = visits.filter(v => !v.isDeleted);
+    const livePatients = patients.filter(p => !p.isDeleted);
+    const visitById = new Map(live.map(v => [Number(v.id), v]));
+    const catById = new Map(expenseCategories.map(c => [Number(c.id), c]));
+    this._cache = { visits: live, payments, expenses, patients: livePatients, visitServices, appointments, doctors, visitById, catById };
+    return this._cache;
+  },
+
+  reset() { this._cache = null; this._invCache = null; },
+
+  /* ---------- أدوات ---------- */
+  today() { return U.todayISO(); },
+  monthOf(dateStr) { return String(dateStr || '').slice(0, 7); },
+  monthLabel(mk) {
+    const [y, m] = mk.split('-');
+    const names = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+    return `${names[Number(m) - 1] || m} ${y}`;
+  },
+  shiftMonth(mk, delta) {
+    const [y, m] = mk.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  },
+  inMonth(rows, mk, key = 'date') { return rows.filter(r => this.monthOf(r[key]) === mk); },
+  sum(rows, key) { return rows.reduce((s, r) => s + Number(r[key] || 0), 0); },
+  money(n) { return U.money(Math.round(Number(n || 0) * 100) / 100); },
+  cnt(n, one, two, many) { return Number(n) === 1 ? one : Number(n) === 2 ? two : `${n} ${many}`; },
+  median(arr) {
+    const a = arr.filter(x => Number.isFinite(x)).sort((x, y) => x - y);
+    if (!a.length) return 0;
+    const mid = Math.floor(a.length / 2);
+    return a.length % 2 ? a[mid] : (a[mid - 1] + a[mid]) / 2;
+  },
+  daysAgoISO(n) { const d = new Date(); d.setDate(d.getDate() - n); return U.isoLocal(d); },
+  daysBetween(a, b) { return Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000); },
+  weekdayName(dateStr) { return ['الأحد', 'الاتنين', 'التلاتا', 'الأربعا', 'الخميس', 'الجمعة', 'السبت'][new Date(dateStr + 'T00:00:00').getDay()]; },
+
+  /* الإيراد = الفلوس اللي اتقبضت في الفترة (تاريخ الاستلام)، زي قاعدة البرنامج */
+  revenue(mk) {
+    const c = this._cache;
+    const pays = this.inMonth(c.payments, mk);
+    return { total: this.sum(pays, 'amount'), count: pays.length };
+  },
+
+  /* ---------- 1) الإيراد: الشهر ده مقابل اللي فات ومقابل نفس الشهر السنة اللي فاتت ---------- */
+  async revenueCompare() {
+    await this.load();
+    const now = this.monthOf(this.today());
+    const prev = this.shiftMonth(now, -1);
+    const lastYear = this.shiftMonth(now, -12);
+    const a = this.revenue(now), b = this.revenue(prev), y = this.revenue(lastYear);
+    const pct = (cur, old) => old > 0 ? `${cur >= old ? '+' : ''}${Math.round(((cur - old) / old) * 100)}%` : 'مقارنة مش متاحة';
+    if (!a.count && !b.count) {
+      return { text: `مفيش دفعات مسجلة في ${this.monthLabel(now)} ولا ${this.monthLabel(prev)}، فمش هينفع أقارن. سجّل دفعات الأول.` };
+    }
+    const lines = [
+      `• ${this.monthLabel(now)}: ${this.money(a.total)} من ${this.cnt(a.count, 'دفعة واحدة', 'دفعتين', 'دفعات')}`,
+      `• ${this.monthLabel(prev)}: ${this.money(b.total)} من ${this.cnt(b.count, 'دفعة واحدة', 'دفعتين', 'دفعات')} — الفرق ${pct(a.total, b.total)}`,
+      `• ${this.monthLabel(lastYear)} (نفس الشهر السنة اللي فاتت): ${y.count ? this.money(y.total) + ' — الفرق ' + pct(a.total, y.total) : 'مفيش بيانات'}`
+    ];
+    const note = a.count < 3 ? '\nالبيانات لسه قليلة الشهر ده، فخد الأرقام كاتجاه مش حكم نهائي.' : '';
+    return { text: `الإيراد المحصّل (من سجل المدفوعات بتاريخ الاستلام):\n${lines.join('\n')}${note}` };
+  },
+
+  /* ---------- 2) أكبر المديونيات ---------- */
+  async topDebts() {
+    await this.load();
+    const c = this._cache;
+    const chargedBy = new Map(), paidBy = new Map();
+    c.visits.forEach(v => chargedBy.set(Number(v.patientId), (chargedBy.get(Number(v.patientId)) || 0) + Number(v.total || 0)));
+    c.payments.forEach(p => paidBy.set(Number(p.patientId), (paidBy.get(Number(p.patientId)) || 0) + Number(p.amount || 0)));
+    const rows = c.patients.map(p => ({
+      name: p.fullName, file: p.fileNumber,
+      owed: Math.round(((chargedBy.get(Number(p.id)) || 0) - (paidBy.get(Number(p.id)) || 0)) * 100) / 100
+    })).filter(r => r.owed > 0.5).sort((a, b) => b.owed - a.owed);
+    if (!rows.length) return { text: 'مفيش أي مريض عليه متبقي دلوقتي — كل الحالات مسددة.' };
+    const total = rows.reduce((s, r) => s + r.owed, 0);
+    const top = rows.slice(0, 5).map((r, i) => `${i + 1}) ${r.name} (${r.file}): ${this.money(r.owed)}`).join('\n');
+    return { text: `أكبر مديونيات (من كل الزيارات ناقص كل الدفعات، لحد النهاردة ${U.fmtDate(this.today())}):\n${top}\n\nالإجمالي: ${this.money(total)} على ${rows.length} مريض. التفاصيل في شاشة المديونيات.` };
+  },
+
+  /* ---------- 3) الخدمات: الأعلى إيراد والأكثر تكرارًا ---------- */
+  async topServices(mk) {
+    await this.load();
+    const c = this._cache;
+    const month = mk || this.monthOf(this.today());
+    let lines = c.visitServices.filter(l => {
+      const v = c.visitById.get(Number(l.visitId));
+      return v && this.monthOf(v.date) === month;
+    });
+    let scope = this.monthLabel(month);
+    if (lines.length < 3) {
+      lines = c.visitServices.filter(l => c.visitById.get(Number(l.visitId)));
+      scope = 'كل الفترات المسجلة (الشهر ده لسه فيه بيانات قليلة)';
     }
     if (!lines.length) return { text: 'مفيش خدمات مسجلة على الزيارات، فمش هينفع أحسب الخدمات.' };
     const byName = new Map();
@@ -280,6 +390,147 @@ const AssistantStats = {
     const first = rows.find(r => r.count), last = [...rows].reverse().find(r => r.count);
     const dir = first && last && first !== last ? (last.total >= first.total ? 'صاعد' : 'نازل') : 'ثابت';
     return { text: `الإيراد المحصّل آخر ٦ شهور (من سجل المدفوعات):\n${bars}\n\nالاتجاه من ${this.monthLabel(first.mk)} لـ ${this.monthLabel(last.mk)}: ${dir}.` };
+  },
+
+  /* ---------- 10ب) استهلاك المخزون: الأصناف السريعة، اللي هيخلص، والراكد ---------- */
+  /* كل رقم هنا من حركات المخزون المسجلة (صرف/توريد/جرد) وفواتير الموردين.
+     الاستهلاك = حركات «صرف» بس. الجرد الناقص بيتقال لوحده ومش بيتحسب استهلاك،
+     عشان ما نخلطش تصحيح كمية مع استهلاك حقيقي. */
+  async loadInventory() {
+    if (this._invCache) return this._invCache;
+    const [items, movements, invoices] = await Promise.all([
+      DB.all('inventoryItems'), DB.all('inventoryMovements'), DB.all('supplierInvoices')
+    ]);
+    this._invCache = { items, movements, invoices };
+    return this._invCache;
+  },
+  qty(n) {
+    const v = Math.round(Number(n || 0) * 100) / 100;
+    return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  },
+  addDaysISO(dateStr, n) {
+    const d = new Date(dateStr + 'T00:00:00');
+    d.setDate(d.getDate() + Math.round(n));
+    return U.isoLocal(d);
+  },
+
+  async inventoryUse(focus) {
+    const { items, movements, invoices } = await this.loadInventory();
+    const today = this.today();
+    if (!items.length) {
+      return { text: 'مفيش أصناف مسجلة في المخزون، فمفيش استهلاك أحسبه. الأصناف بتتضاف من «رفع فاتورة» أو «إدخال فاتورة يدويًا» في شاشة المخزون.' };
+    }
+    const okDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
+    const moves = movements.filter((m) => okDate(m.date));
+    const undated = movements.length - moves.length;
+    const outs = moves.filter((m) => m.type === 'out' && Number(m.delta || 0) < 0);
+    const firstMove = moves.reduce((min, m) => (!min || m.date < min ? m.date : min), '');
+    const historyDays = firstMove ? this.daysBetween(firstMove, today) + 1 : 0;
+
+    /* الفترة: آخر ٩٠ يوم لو فيها حركات صرف كفاية، وإلا كل المسجل — والفترة بتتقال في الرد */
+    const WINDOW = 90;
+    const since = this.daysAgoISO(WINDOW - 1);
+    let winStart, days, scope;
+    const in90 = outs.filter((m) => m.date >= since);
+    if (in90.length >= 3 && historyDays >= 14) {
+      winStart = since; days = WINDOW;
+      scope = `آخر ٩٠ يوم (${U.fmtDate(since)} → ${U.fmtDate(today)})`;
+    } else if (outs.length >= 3 && historyDays >= 14) {
+      winStart = firstMove; days = historyDays;
+      scope = `كل الحركات المسجلة من ${U.fmtDate(firstMove)} لـ ${U.fmtDate(today)} — ${days} يوم (آخر ٩٠ يوم فيهم أقل من ٣ حركات صرف، فوسّعت الفترة)`;
+    } else {
+      return {
+        text: `مفيش حركات كفاية أحسب منها استهلاك، ومش هطلّع أرقام من غيرها. اللي مسجل دلوقتي: ${this.cnt(items.length, 'صنف واحد', 'صنفين', 'أصناف')} في المخزون، و${this.cnt(outs.length, 'حركة صرف واحدة', 'حركتين صرف', 'حركات صرف')}${undated ? ` (+${undated} حركة من غير تاريخ مش محسوبة)` : ''}${firstMove ? `، وأول حركة مخزون بتاريخ ${U.fmtDate(firstMove)}` : '، ومفيش أي حركة مخزون مسجلة'}. عشان أقول معدل استهلاك محتاج ٣ حركات صرف على الأقل وفترة أسبوعين على الأقل. سجّل الصرف من شاشة المخزون (زرار «صرف» على الصنف) وأنا أحسبها.`
+      };
+    }
+
+    /* تجميع الصنف: الكمية الحالية من كل الحركات، والصرف من الفترة بس */
+    const st = new Map();
+    items.forEach((it) => st.set(Number(it.id), {
+      name: it.name, qty: 0, outQty: 0, lastOut: '', lastIn: '', lastInPrice: null, lastAny: '', hasOutEver: false
+    }));
+    moves.forEach((m) => {
+      const s = st.get(Number(m.itemId)); if (!s) return;
+      const d = Number(m.delta || 0);
+      s.qty += d;
+      if (m.date > s.lastAny) s.lastAny = m.date;
+      if (m.type === 'in' && m.date > s.lastIn) { s.lastIn = m.date; s.lastInPrice = Number(m.unitPrice || 0); }
+      if (m.type === 'out' && d < 0) {
+        s.hasOutEver = true;
+        if (m.date > s.lastOut) s.lastOut = m.date;
+        if (m.date >= winStart) s.outQty += Math.abs(d);
+      }
+    });
+    const rows = [...st.values()];
+    const used = rows.filter((r) => r.outQty > 0).map((r) => {
+      const daily = r.outQty / days;
+      return { ...r, rate: daily * 7, left: daily > 0 ? r.qty / daily : null };
+    }).sort((a, b) => b.rate - a.rate);
+    const stagnant = rows.filter((r) => r.qty > 0 && r.outQty === 0)
+      .map((r) => ({ ...r, value: r.lastInPrice != null ? r.qty * r.lastInPrice : null }))
+      .sort((a, b) => (b.value || 0) - (a.value || 0) || b.qty - a.qty);
+    const gone = rows.filter((r) => r.qty <= 0 && r.lastAny).sort((a, b) => a.qty - b.qty);
+    const soon = used.filter((r) => r.left != null && r.left <= 30 && r.qty > 0)
+      .sort((a, b) => a.left - b.left);
+    const adjDown = moves.filter((m) => m.type === 'adjust' && Number(m.delta || 0) < 0 && m.date >= winStart);
+    const invWin = invoices.filter((i) => okDate(i.date) && i.date >= winStart);
+    const invTotal = invWin.reduce((s, i) => s + Number(i.total || 0), 0);
+
+    const periodLine = `الفترة: ${scope} — من حركات المخزون المسجلة (صرف وتوريد) وفواتير الموردين.`;
+    const line = (r) => `• ${r.name}: المتاح ${this.qty(r.qty)}${r.value != null ? ` (بقيمة ${this.money(r.value)})` : ''} — ${r.hasOutEver ? `آخر صرف ${U.fmtDate(r.lastOut)}` : 'مفيش صرف مسجل عليه خالص'}${r.lastIn ? ` · آخر توريد ${U.fmtDate(r.lastIn)}` : ''}`;
+    const due = (r) => `• ${r.name}: المتاح ${this.qty(r.qty)} — معدل ~${this.qty(Math.round(r.rate * 10) / 10)}/أسبوع — يكفي لحد ${U.fmtDate(this.addDaysISO(today, r.left))} (${Math.round(r.left)} يوم)`;
+
+    /* سؤال مركّز: الراكد بس */
+    if (focus === 'stagnant') {
+      const head = `الأصناف الراكدة — اللي فيها كمية ومفيش صرف في الفترة.\n${periodLine}`;
+      if (!stagnant.length) return { text: `${head}\n\nمفيش صنف راكد: كل صنف عنده كمية اتصرف منه في الفترة.` };
+      return { text: `${head}\n\n${stagnant.slice(0, 8).map(line).join('\n')}${stagnant.length > 8 ? `\nو${stagnant.length - 8} صنف كمان.` : ''}` };
+    }
+    /* سؤال مركّز: اللي هيخلص بس */
+    if (focus === 'running') {
+      const head = `اللي هيخلص — معدل الصرف في الفترة والمتاح الحالي.\n${periodLine}`;
+      if (soon.length) return { text: `${head}\n\n${soon.slice(0, 8).map(due).join('\n')}` };
+      const nearest = used.filter((r) => r.left != null && r.qty > 0).sort((a, b) => a.left - b.left).slice(0, 3);
+      if (!nearest.length) return { text: `${head}\n\nمفيش صنف ليه معدل صرف ومتاحه معروف، فمش هقولك هيكفي لحد امتى.` };
+      return { text: `${head}\n\nمفيش صنف هيخلص في أقل من ٣٠ يوم على معدل الفترة. أقرب ٣ أصناف:\n${nearest.map(due).join('\n')}` };
+    }
+
+    const parts = [];
+    const winOutCount = outs.filter((m) => m.date >= winStart).length;
+    parts.push(`مراجعة استهلاك المخزون — من حركات المخزون المسجلة (صرف وتوريد) وفواتير الموردين.\nالفترة: ${scope}.\nالمسجل فيها: ${this.cnt(used.length, 'صنف واحد اتصرف', 'صنفين اتصرفوا', 'أصناف اتصرفوا')} من أصل ${this.cnt(rows.length, 'صنف واحد', 'صنفين', 'أصناف')}، و${this.cnt(winOutCount, 'حركة صرف واحدة', 'حركتين صرف', 'حركات صرف')}${invWin.length ? `، و${this.cnt(invWin.length, 'فاتورة مورد واحدة', 'فاتورتين موردين', 'فواتير موردين')} بقيمة ${this.money(invTotal)}` : '، ومفيش فواتير مورد في الفترة'}.`);
+
+    if (used.length) {
+      parts.push(`الأسرع حركة (بالكمية المصروفة في الفترة):\n${used.slice(0, 5).map((r, i) => {
+        const stock = r.qty > 0 ? `المتاح ${this.qty(r.qty)}` : (r.qty === 0 ? 'المتاح صفر' : `المتاح بالسالب (${this.qty(r.qty)})`);
+        const left = (r.left != null && r.qty > 0) ? ` — يكفي حوالي ${Math.round(r.left)} يوم` : '';
+        return `${i + 1}) ${r.name}: ${this.qty(r.outQty)} اتصرفوا (~${this.qty(Math.round(r.rate * 10) / 10)}/أسبوع) — ${stock}${left}`;
+      }).join('\n')}${used.length > 5 ? `\nو${used.length - 5} صنف كمان بيتصرف — القائمة كلها في شاشة المخزون.` : ''}`);
+    } else {
+      parts.push('مفيش أي صرف مسجل في الفترة — كل الأصناف اللي فيها كمية راكدة زي ما هي.');
+    }
+
+    if (soon.length) {
+      parts.push(`هيخلص في أقل من ٣٠ يوم (على معدل الفترة):\n${soon.slice(0, 6).map(due).join('\n')}`);
+    } else if (used.length) {
+      parts.push('مفيش صنف من اللي بيتصرف هيخلص في أقل من ٣٠ يوم على المعدل الحالي.');
+    }
+
+    if (!stagnant.length) parts.push('مفيش صنف راكد: كل الأصناف اللي فيها كمية اتصرف منها في الفترة.');
+
+    if (stagnant.length) {
+      parts.push(`راكد — فيه كمية ومفيش صرف في الفترة (${this.cnt(stagnant.length, 'صنف واحد', 'صنفين', 'أصناف')}):\n${stagnant.slice(0, 5).map(line).join('\n')}${stagnant.length > 5 ? `\nو${stagnant.length - 5} صنف راكد كمان.` : ''}`);
+    }
+
+    if (gone.length) {
+      parts.push(`خلص أو بالسالب (${this.cnt(gone.length, 'صنف واحد', 'صنفين', 'أصناف')}):\n${gone.slice(0, 5).map((r) => `• ${r.name}: ${this.qty(r.qty)}${r.qty < 0 ? ' — بالسالب، غالبًا صرف اتسجل من غير توريد' : ''}`).join('\n')}${gone.length > 5 ? `\nو${gone.length - 5} صنف كمان.` : ''}`);
+    }
+
+    const notes = [];
+    if (adjDown.length) notes.push(`فيه ${this.cnt(adjDown.length, 'حركة جرد واحدة', 'حركتين جرد', 'حركات جرد')} نقّلت الكمية لتحت — دي تصحيح كمية مش استهلاك، فمش محسوبة في المعدل. لو ده صرف حقيقي، سجّله بـ«صرف» عشان يتحسب.`);
+    if (undated) notes.push(`فيه ${this.cnt(undated, 'حركة مخزون واحدة', 'حركتين مخزون', 'حركات مخزون')} من غير تاريخ، مش داخلة في الحساب.`);
+    if (notes.length) parts.push(`ملاحظات على البيانات:\n${notes.map((n) => '• ' + n).join('\n')}`);
+
+    return { text: parts.join('\n\n') };
   },
 
   /* ---------- 10) ملخص الشهر ---------- */
