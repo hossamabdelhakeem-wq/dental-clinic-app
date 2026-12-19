@@ -43,7 +43,8 @@ const anWeekday = (iso) => AN_WEEKDAYS[new Date(iso + 'T00:00:00').getDay()];
 const anAddDays = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); return U.isoLocal(new Date(y, m - 1, d + n)); };
 const anMonthEnd = (mk) => { const [y, m] = mk.split('-').map(Number); return U.isoLocal(new Date(y, m, 0)); };
 const anShiftMonth = (mk, delta) => { const [y, m] = mk.split('-').map(Number); const d = new Date(y, m - 1 + delta, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
-const anMonthLabel = (mk) => { const [y, m] = mk.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' }); };
+const AN_MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+const anMonthLabel = (mk) => { const [y, m] = mk.split('-').map(Number); return `${AN_MONTHS[m - 1] || m} ${y}`; };
 const anShortDate = (iso) => `${Number(iso.slice(8, 10))}/${Number(iso.slice(5, 7))}`;
 function anHash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return String(h >>> 0); }
 
@@ -156,7 +157,12 @@ function anReconcile(c) {
 }
 /* سطر المعادلة اللي بيتعرض تحت الكروت — عشان الرقم يبقى مقروء ومتتبّع بنظرة */
 function anNum(n) {
-  return (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('ar-EG', { maximumFractionDigits: 2 });
+  return (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+/* أرقام الشاشة كلها بالأرقام العادية (0-9): أوضح في القراءة وفي المراجعة على الموبايل */
+function anMoney(n) {
+  const v = Math.round((Number(n) || 0) * 100) / 100;
+  return (v < 0 ? '−' : '') + Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' ' + APP_STATE.currency;
 }
 function anEqHTML(rc, compact) {
   const cur = APP_STATE.currency;
@@ -175,7 +181,7 @@ function anEqHTML(rc, compact) {
 function anBrokenHTML(rc, what) {
   return `<div class="an-broken">
     <b>الأرقام مش متطابقة — الشاشة وقفت ومش هتعرض ${what}.</b>
-    <div>الإيراد ${U.money(rc.income)} − ${U.money(rc.parts[0])} − ${U.money(rc.parts[1])} − ${U.money(rc.parts[2])} = ${U.money(rc.sum)}، لكن الصافي المسجل ${U.money(rc.net)} (فرق ${U.money(rc.diff)}).</div>
+    <div>الإيراد ${anMoney(rc.income)} − ${anMoney(rc.parts[0])} − ${anMoney(rc.parts[1])} − ${anMoney(rc.parts[2])} = ${anMoney(rc.sum)}، لكن الصافي المسجل ${anMoney(rc.net)} (فرق ${anMoney(rc.diff)}).</div>
     <div class="muted-sm">مش هينفع أعرض أرقام مش متطابقة. لازم الحساب يرجع من دورة الحسابات نفسها.</div>
   </div>`;
 }
@@ -217,24 +223,24 @@ function anDayLocal(f) {
   const out = [];
   const dY = anPct(t.income, y.income), dW = anPct(t.income, w.income);
   if (t.income > 0 || y.income > 0) {
-    let s = `إيراد النهاردة ${U.money(t.income)}`;
-    if (dY != null) s += `، ${dY >= 0 ? 'أعلى' : 'أقل'} من أمس (${U.money(y.income)}) بـ ${anPctText(Math.abs(dY)).replace('+', '')}`;
-    if (dW != null) s += `، و${dW >= 0 ? 'أعلى' : 'أقل'} من نفس اليوم الأسبوع اللي فات (${U.money(w.income)}) بـ ${anPctText(Math.abs(dW)).replace('+', '')}`;
+    let s = `إيراد النهاردة ${anMoney(t.income)}`;
+    if (dY != null) s += `، ${dY >= 0 ? 'أعلى' : 'أقل'} من أمس (${anMoney(y.income)}) بـ ${anPctText(Math.abs(dY)).replace('+', '')}`;
+    if (dW != null) s += `، و${dW >= 0 ? 'أعلى' : 'أقل'} من نفس اليوم الأسبوع اللي فات (${anMoney(w.income)}) بـ ${anPctText(Math.abs(dW)).replace('+', '')}`;
     out.push(s + '.');
   } else {
-    out.push('مفيش دفعات محصّلة النهاردة لحد دلوقتي، وأمس كان ' + U.money(y.income) + '.');
+    out.push('مفيش دفعات محصّلة النهاردة لحد دلوقتي، وأمس كان ' + anMoney(y.income) + '.');
   }
   const vDiff = t.visits - y.visits;
   out.push(`الزيارات ${t.visits} النهاردة (أمس ${y.visits})، والمرضى الجدد ${f.newToday} (أمس ${f.newYest})${vDiff > 0 ? ' — اليوم مشغول أكتر' : vDiff < 0 ? ' — اليوم أهدى' : ' — زي أمس'}.`);
-  if (t.expenses > 0) out.push(`المصروفات المدفوعة ${U.money(t.expenses)}${f.topOpCatToday && f.topOpCatToday[0] ? `، أغلبها في «${f.topOpCatToday[0]}»` : ''}.`);
+  if (t.expenses > 0) out.push(`المصروفات المدفوعة ${anMoney(t.expenses)}${f.topOpCatToday && f.topOpCatToday[0] ? `، أغلبها في «${f.topOpCatToday[0]}»` : ''}.`);
   else out.push('مفيش مصروفات مدفوعة النهاردة.');
   if (t.income > 0) {
     const share = Math.round((t.net / t.income) * 100);
-    out.push(`الصافي ${U.money(t.net)} — ${share}% من إيراد اليوم.`);
+    out.push(`الصافي ${anMoney(t.net)} — ${share}% من إيراد اليوم.`);
   } else {
-    out.push(`الصافي ${U.money(t.net)} لحد دلوقتي.`);
+    out.push(`الصافي ${anMoney(t.net)} لحد دلوقتي.`);
   }
-  if (f.noDocMonth.count) out.push(`فيه ${f.noDocMonth.count} دفعة الشهر ده (${U.money(f.noDocMonth.amount)}) مش مربوطة بدكتور — داخلة في الإيراد بس مش في حسابات الأطباء.`);
+  if (f.noDocMonth.count) out.push(`فيه ${f.noDocMonth.count} دفعة الشهر ده (${anMoney(f.noDocMonth.amount)}) مش مربوطة بدكتور — داخلة في الإيراد بس مش في حسابات الأطباء.`);
   return out.slice(0, 5).join('\n');
 }
 
@@ -242,18 +248,18 @@ function anMonthLocal(f) {
   const m = f.month, p = f.prevSame;
   const out = [];
   const dP = anPct(m.income, p.income);
-  out.push(`إيراد الشهر لحد النهاردة ${U.money(m.income)} من ${f.payCountMonth} دفعة${dP != null ? `، ${dP >= 0 ? 'أعلى' : 'أقل'} من نفس أيام الشهر اللي فات (${U.money(p.income)}) بـ ${anPctText(Math.abs(dP)).replace('+', '')}` : ''}.`);
+  out.push(`إيراد الشهر لحد النهاردة ${anMoney(m.income)} من ${f.payCountMonth} دفعة${dP != null ? `، ${dP >= 0 ? 'أعلى' : 'أقل'} من نفس أيام الشهر اللي فات (${anMoney(p.income)}) بـ ${anPctText(Math.abs(dP)).replace('+', '')}` : ''}.`);
   const shareOf = (v) => (m.income > 0 ? Math.round((v / m.income) * 100) + '%' : '—');
-  out.push(`المعمل والمواد ${U.money(m.direct)} (${shareOf(m.direct)} من الإيراد)، ومدفوعات الأطباء اللي اتدفعت فعلًا ${m.doctorPaid > 0 ? U.money(m.doctorPaid) : '(لسه ما اتسجلتش الشهر ده)'}، ومصروفات التشغيل ${U.money(m.op)}.`);
-  out.push(`الصافي ${U.money(m.net)} — ${shareOf(m.net)} من الإيراد، على ${m.visits} زيارة.`);
+  out.push(`المعمل والمواد ${anMoney(m.direct)} (${shareOf(m.direct)} من الإيراد)، ومدفوعات الأطباء اللي اتدفعت فعلًا ${m.doctorPaid > 0 ? anMoney(m.doctorPaid) : '(لسه ما اتسجلتش الشهر ده)'}، ومصروفات التشغيل ${anMoney(m.op)}.`);
+  out.push(`الصافي ${anMoney(m.net)} — ${shareOf(m.net)} من الإيراد، على ${m.visits} زيارة.`);
   if (f.topServices.length) {
     const s = f.topServices[0];
-    out.push(`أكتر خدمة إيرادًا «${s.name}» (${U.money(s.revenue)} في ${s.count} مرة)${f.busiestWeekday ? `، وأكتر يوم شغل ${f.busiestWeekday[0]} بـ ${f.busiestWeekday[1]} زيارة` : ''}.`);
+    out.push(`أكتر خدمة إيرادًا «${s.name}» (${anMoney(s.revenue)} في ${s.count} مرة)${f.busiestWeekday ? `، وأكتر يوم شغل ${f.busiestWeekday[0]} بـ ${f.busiestWeekday[1]} زيارة` : ''}.`);
   }
   const withData = f.trend.filter(x => x.income > 0);
   if (withData.length >= 2) {
     const first = withData[0], last = withData[withData.length - 1];
-    out.push(`الاتجاه: الإيراد من ${anMonthLabel(first.mk)} (${U.money(first.income)}) لـ ${anMonthLabel(last.mk)} (${U.money(last.income)}) — ${last.income >= first.income ? 'صاعد' : 'نازل'} على مدى ${withData.length} شهور فيها بيانات.`);
+    out.push(`الاتجاه: الإيراد من ${anMonthLabel(first.mk)} (${anMoney(first.income)}) لـ ${anMonthLabel(last.mk)} (${anMoney(last.income)}) — ${last.income >= first.income ? 'صاعد' : 'نازل'} على مدى ${withData.length} شهور فيها بيانات.`);
   }
   return out.slice(0, 5).join('\n');
 }
@@ -289,11 +295,11 @@ Views.analysis = async function (main, param, query) {
   const f = await anCollect();
   const tab = ANALYSIS_STATE.tab;
 
-  const fmtMoney = (v) => U.money(v);
+  const fmtMoney = (v) => anMoney(v);
   const chip = (label, cur, old, money) => {
     const p = anPct(cur, old);
     const cls = p == null ? '' : p > 0 ? 'up' : p < 0 ? 'down' : '';
-    const val = money ? U.money(old) : String(old);
+    const val = money ? anMoney(old) : String(old);
     return `<div class="an-cmp-box ${cls}">
       <div class="an-cmp-l">${label}</div>
       <div class="an-cmp-v"><bdi dir="ltr">${val}</bdi>${p != null ? `<i dir="ltr">${anPctText(p)}</i>` : ''}</div>
@@ -341,20 +347,20 @@ Views.analysis = async function (main, param, query) {
     const d = prev ? anPct(t.income, prev.income) : null;
     return `<tr${t.partial ? ' class="an-cur-month"' : ''}>
       <td>${anMonthLabel(t.mk)}${t.partial ? ' <span class="an-badge">لحد النهاردة</span>' : ''}</td>
-      <td><bdi dir="ltr">${U.money(t.income)}</bdi></td>
+      <td><bdi dir="ltr">${anMoney(t.income)}</bdi></td>
       <td>${d == null ? '—' : `<span class="an-d ${d >= 0 ? 'up' : 'down'}" dir="ltr">${anPctText(d)}</span>`}</td>
-      <td><bdi dir="ltr">${U.money(t.net)}</bdi></td>
+      <td><bdi dir="ltr">${anMoney(t.net)}</bdi></td>
     </tr>`;
   }).join('');
 
   const monthHTML = !rcMonth.ok ? anBrokenHTML(rcMonth, 'أرقام الشهر') : `
     <h3 class="section-title">${anMonthLabel(f.curMk)} — من ${U.fmtDate(f.monthFrom)} لـ ${U.fmtDate(f.today)}</h3>
     <div class="summary-cards an-cards">
-      <div class="stat-card kpi kpi-good"><div class="stat-label">الإيراد المحصّل</div><div class="stat-value">${U.money(rcMonth.income)}</div></div>
-      <div class="stat-card kpi kpi-bad"><div class="stat-label">معمل ومواد على الحالات</div><div class="stat-value">${U.money(rcMonth.parts[0])}</div></div>
-      <div class="stat-card kpi kpi-doc"><div class="stat-label">مدفوعات الأطباء (فعلي)</div><div class="stat-value">${U.money(rcMonth.parts[1])}</div></div>
-      <div class="stat-card kpi kpi-op"><div class="stat-label">مصروفات تشغيل</div><div class="stat-value">${U.money(rcMonth.parts[2])}</div></div>
-      <div class="stat-card kpi kpi-net an-net-card"><div class="stat-label">صافي الربح</div><div class="stat-value ${rcMonth.net < 0 ? 'stat-bad' : 'stat-good'}">${U.money(rcMonth.net)}</div></div>
+      <div class="stat-card kpi kpi-good"><div class="stat-label">الإيراد المحصّل</div><div class="stat-value">${anMoney(rcMonth.income)}</div></div>
+      <div class="stat-card kpi kpi-bad"><div class="stat-label">معمل ومواد على الحالات</div><div class="stat-value">${anMoney(rcMonth.parts[0])}</div></div>
+      <div class="stat-card kpi kpi-doc"><div class="stat-label">مدفوعات الأطباء (فعلي)</div><div class="stat-value">${anMoney(rcMonth.parts[1])}</div></div>
+      <div class="stat-card kpi kpi-op"><div class="stat-label">مصروفات تشغيل</div><div class="stat-value">${anMoney(rcMonth.parts[2])}</div></div>
+      <div class="stat-card kpi kpi-net an-net-card"><div class="stat-label">صافي الربح</div><div class="stat-value ${rcMonth.net < 0 ? 'stat-bad' : 'stat-good'}">${anMoney(rcMonth.net)}</div></div>
     </div>
     ${anEqHTML(rcMonth)}
 
@@ -378,7 +384,7 @@ Views.analysis = async function (main, param, query) {
       <h3>أكتر الخدمات (${f.month.visits} زيارة الشهر ده)</h3>
       <div class="table-wrap"><table class="table table-compact">
         <thead><tr><th>الخدمة</th><th>الإيراد</th><th>مرات</th></tr></thead>
-        <tbody>${f.topServices.map(s => `<tr><td>${U.esc(s.name)}</td><td>${U.money(s.revenue)}</td><td>${s.count}</td></tr>`).join('') || '<tr><td colspan="3" class="empty-cell">مفيش خدمات مسجلة الشهر ده</td></tr>'}</tbody>
+        <tbody>${f.topServices.map(s => `<tr><td>${U.esc(s.name)}</td><td>${anMoney(s.revenue)}</td><td>${s.count}</td></tr>`).join('') || '<tr><td colspan="3" class="empty-cell">مفيش خدمات مسجلة الشهر ده</td></tr>'}</tbody>
       </table></div>
     </div>
 
@@ -395,7 +401,7 @@ Views.analysis = async function (main, param, query) {
         return `<div class="an-trend-row${t.partial ? ' an-trend-cur' : ''}">
           <div class="an-trend-l">${anMonthLabel(t.mk).split(' ')[0]}</div>
           <div class="an-trend-bar"><span style="width:${Math.max(2, Math.round((t.income / max) * 100))}%"></span></div>
-          <div class="an-trend-v"><bdi dir="ltr">${U.money(t.income)}</bdi></div>
+          <div class="an-trend-v"><bdi dir="ltr">${anMoney(t.income)}</bdi></div>
         </div>`;
       }).join('')}</div>
       <div class="table-wrap"><table class="table table-compact">
@@ -405,8 +411,9 @@ Views.analysis = async function (main, param, query) {
       <p class="muted-sm">الشهور اللي فاتت كاملة، والشهر الحالي لحد النهاردة — عشان كده الفرق بيتقارن بالشهر اللي قبله كامل.</p>
     </div>`;
 
+  const rcActive = tab === 'day' ? rcDay : rcMonth;
   main.innerHTML = `
-    <div class="an-page">
+    <div class="an-page" data-check="${rcActive.ok ? 'ok' : 'broken'}" data-diff="${rcActive.diff}">
     <div class="page-header">
       <div>
         <h2>التحليل</h2>
