@@ -12,6 +12,7 @@ const BRANCH = {
   list: [],
   current: DEFAULT_BRANCH_SYNCID,
   ready: false,
+  gateShown: false,
 
   /* ---------- تحميل الفروع ---------- */
   async load() {
@@ -93,9 +94,10 @@ const BRANCH = {
     return row ? row.value : null;
   },
 
-  async setCurrent(id) {
-    /* الموظف المقيّد بفرع مينفعش يحوّل خالص — لا لفرع تاني ولا للعرض المجمّع */
-    if (!this.canSeeAll()) return;
+  async setCurrent(id, opts = {}) {
+    /* الموظف المقيّد بفرع مينفعش يحوّل خالص — لا لفرع تاني ولا للعرض المجمّع.
+       opts.force بيستخدمها اختيار الفرع قبل الدخول (لسه مفيش مستخدم أصلًا). */
+    if (!opts.force && !this.canSeeAll()) return;
     if (id !== this.ALL && !this.byId(id)) return;
     this.current = id;
     /* كاش تحليل المساعد لازم يتفضّى، وإلا هيفضل شايل أرقام الفرع اللي قبله */
@@ -103,7 +105,7 @@ const BRANCH = {
     await DB.put('settings', { key: 'branchView', value: id });
     this.renderSwitcher();
     if (typeof applyUserUI === 'function') applyUserUI();
-    if (typeof route === 'function') route();
+    if (!opts.silent && typeof route === 'function') route();
   },
 
   /* ---------- سويتشر الفرع في الشريط العلوي ---------- */
@@ -126,6 +128,103 @@ const BRANCH = {
     </select>`;
     const sel = el.querySelector('#branch-select');
     if (sel) sel.addEventListener('change', (e) => this.setCurrent(e.target.value));
+  },
+
+  /* ---------- شاشة اختيار الفرع عند الفتح ---------- */
+  /* الفروع الأول، وبعدها الدخول: الشاشة دي بتتعرض قبل شاشة الدخول وقبل أي أسامي،
+     وبعدها شاشة الدخول بتعرض موظفين الفرع اللي اتختار بس. */
+  needsChoice() {
+    /* الشاشة دي بقت قبل الدخول، فمش بنعرف مين الواقف على الجهاز —
+       الشرط الوحيد إن فيه فرعين أو أكتر. الموظف المربوط بفرع واحد
+       (وكان آخر واحد دخل على الجهاز) بيتخطاها، شوف lastLoginBranch */
+    return this.ready && this.list.length >= 2;
+  },
+
+  /* آخر حساب دخل على الجهاز: لو موظف مربوط بفرع واحد، مش محتاج شاشة اختيار كل مرة */
+  async lastLoginBranch() {
+    if (typeof AUTH === 'undefined') return null;
+    const row = await DB.get('settings', 'lastLoginUser');
+    const sid = row && row.value;
+    if (!sid) return null;
+    const u = AUTH.users.find(x => x.syncId === sid);
+    if (!u) return null;
+    if (u.isAdmin && u.allBranches !== false) return null;   /* المدير بيشوف الفروع كل مرة */
+    return (u.branchId && this.byId(u.branchId)) ? u.branchId : null;
+  },
+
+  async chooseOnOpen() {
+    if (!this.needsChoice()) return this.current;
+    const staffBranch = await this.lastLoginBranch();
+    if (staffBranch) {
+      this.gateShown = true;
+      this.current = staffBranch;
+      await DB.put('settings', { key: 'branchView', value: staffBranch });
+      return staffBranch;
+    }
+    const saved = await DB.get('settings', 'branchView');
+    const last = (saved && saved.value && (saved.value === this.ALL || this.byId(saved.value)))
+      ? saved.value : this.defaultBranch().syncId;
+    /* بنعلّم إن الشاشة اتفتحت قبل ما نستنى الاختيار، عشان مزامنة تانية ما تفتحش شاشة تانية فوقها */
+    this.gateShown = true;
+    const picked = await this.openChooser(last);
+    /* نفس مسار السويتشر بالظبط: بيحفظ الاختيار ويرسم من جديد */
+    await this.setCurrent(picked, { silent: true, force: true });
+    return picked;
+  },
+
+  async openChooser(last) {
+    /* عدد المرضى في كل فرع — أرقام بس، مفيش ولا اسم */
+    const counts = {};
+    try {
+      const rows = await DB.rawAll('patients');
+      rows.forEach(p => {
+        if (p.isDeleted) return;
+        const b = p.branchId || DEFAULT_BRANCH_SYNCID;
+        counts[b] = (counts[b] || 0) + 1;
+      });
+    } catch (e) { console.error(e); }
+    return new Promise((resolve) => {
+      const el = document.createElement('div');
+      el.id = 'branch-gate';
+      el.className = 'gate-enter';
+      const cards = this.list.map(b => `
+        <button class="gate-branch" data-id="${U.esc(b.syncId)}">
+          <span class="gate-branch-top">
+            <span class="gate-branch-name">${U.esc(b.name)}</span>
+            ${b.syncId === last ? '<span class="gate-tag">آخر فرع</span>' : ''}
+          </span>
+          <span class="gate-branch-meta">المرضى: ${counts[b.syncId] || 0} · كود الملفات ${U.esc(b.code || 'P')}</span>
+        </button>`).join('');
+      const hasAllViewer = (typeof AUTH === 'undefined' || !AUTH.users || !AUTH.users.length)
+        || AUTH.users.some(u => u.isAdmin && u.allBranches !== false && u.active !== false);
+      const allCard = !hasAllViewer ? '' : `
+        <button class="gate-branch gate-all" data-id="${this.ALL}">
+          <span class="gate-branch-top">
+            <span class="gate-branch-name">كل الفروع مع بعض</span>
+            <span class="gate-tag gate-tag-soft">عرض</span>
+          </span>
+          <span class="gate-branch-meta">أرقام وجداول الفروع كلها — للقراءة بس، مش للتسجيل</span>
+        </button>`;
+      const who = (typeof AUTH !== 'undefined' && AUTH.user) ? 'أهلًا ' + U.esc(AUTH.user.name) + ' — ' : '';
+      el.innerHTML = `<div class="gate-box">
+        <div class="gate-head">
+          <img src="assets/mark-navy.png" class="gate-mark" alt="">
+          <img src="assets/wordmark-navy.png" class="gate-word" alt="">
+        </div>
+        <h2>اختار الفرع</h2>
+        <p class="gate-sub">${who}كل فرع لوحده: أسامي المرضى والزيارات والفلوس بتاعة الفرع اللي تختاره.</p>
+        <div class="gate-list">${cards}${allCard}</div>
+      </div>`;
+      document.body.appendChild(el);
+      document.body.classList.add('gate-open');
+      el.querySelectorAll('.gate-branch').forEach(btn => btn.addEventListener('click', () => {
+        const id = btn.dataset.id;
+        document.body.classList.remove('gate-open');
+        el.classList.add('gate-exit');
+        setTimeout(() => el.remove(), 230);
+        resolve(id);
+      }));
+    });
   },
 
   /* ---------- بعد رسم أي شاشة ---------- */

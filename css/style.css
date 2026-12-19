@@ -793,3 +793,64 @@ body.ai-open .modal-overlay { padding-left: 424px; }
   .branch-select { font-size: 12px; padding: 6px 10px; max-width: 34vw; }
   .branch-chip { font-size: 11.5px; padding: 5px 9px; }
 }
+
+/* ===== شاشة اختيار الفرع عند الفتح ===== */
+#branch-gate {
+  position: fixed; inset: 0; z-index: 1100;
+  background: linear-gradient(160deg,#0B1B36 0%,#0F3B37 100%);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px; overflow-y: auto;
+  font-family: 'Noto Sans Arabic', "Segoe UI", Tahoma, Arial, sans-serif;
+}
+#branch-gate::before {
+  content: ''; position: absolute; width: 110vmax; height: 110vmax; border-radius: 50%;
+  top: -46vmax; right: -36vmax; pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, rgba(15,118,110,.45) 0%, rgba(15,118,110,0) 62%);
+}
+.gate-box {
+  position: relative; z-index: 2;
+  background: #fff; border-radius: 20px; padding: 24px 20px;
+  width: 100%; max-width: 380px; text-align: center;
+  box-shadow: 0 20px 60px rgba(0,0,0,.35); max-height: 94vh; overflow-y: auto;
+}
+#branch-gate.gate-enter .gate-box { animation: boxIn .34s cubic-bezier(.22,.7,.24,1) .04s both; }
+#branch-gate.gate-enter .gate-mark { animation: markIn .40s cubic-bezier(.22,.7,.24,1) .10s both; }
+#branch-gate.gate-enter .gate-word { animation: riseIn .38s cubic-bezier(.22,.7,.24,1) .18s both; }
+#branch-gate.gate-enter .gate-box h2,
+#branch-gate.gate-enter .gate-sub { animation: riseIn .34s cubic-bezier(.22,.7,.24,1) .24s both; }
+#branch-gate.gate-enter .gate-list { animation: riseIn .38s cubic-bezier(.22,.7,.24,1) .30s both; }
+#branch-gate.gate-exit { opacity: 0; transition: opacity .22s ease; pointer-events: none; }
+#branch-gate.gate-exit .gate-box { transform: scale(1.012); transition: transform .22s ease; }
+.gate-head { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 10px; }
+.gate-mark { height: 52px; width: auto; display: block; }
+.gate-word { width: 178px; height: auto; display: block; opacity: .95; }
+.gate-box h2 { font-size: 19px; margin: 8px 0 4px; color: #0B1B36; }
+.gate-sub { font-size: 12.5px; color: var(--muted); margin: 0 0 14px; line-height: 1.65; }
+.gate-list { display: flex; flex-direction: column; gap: 10px; }
+.gate-branch {
+  display: flex; flex-direction: column; gap: 5px; width: 100%; text-align: right;
+  padding: 14px 16px; border-radius: 14px; border: 1px solid #dbe3ee; background: #F1F8F6;
+  cursor: pointer; font-family: inherit; transition: background .15s ease, border-color .15s ease, transform .12s ease;
+}
+.gate-branch:hover { background: #fff; border-color: #0F766E; }
+.gate-branch:active { transform: scale(.99); }
+.gate-branch-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.gate-branch-name { font-size: 16px; font-weight: 600; color: #0E2B2A; }
+.gate-branch-meta { font-size: 12px; color: var(--muted); }
+.gate-tag { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; background: #0F766E; color: #fff; white-space: nowrap; }
+.gate-tag-soft { background: #e8eef7; color: #35507a; }
+.gate-all { background: #f6f8fb; border-style: dashed; }
+@media (prefers-reduced-motion: reduce) {
+  #branch-gate.gate-enter .gate-box,
+  #branch-gate.gate-enter .gate-mark,
+  #branch-gate.gate-enter .gate-word,
+  #branch-gate.gate-enter .gate-box h2,
+  #branch-gate.gate-enter .gate-sub,
+  #branch-gate.gate-enter .gate-list { animation: none !important; }
+}
+/* وأثناء شاشة اختيار الفرع: مفيش مساعد ولا أي حاجة فوق الشاشة */
+body.gate-open .ai-fab, body.gate-open .ai-panel { display: none !important; }
+/* اسم الفرع في شاشة الدخول */
+.login-branch-name { font-weight: 700; color: #0F766E; }
+.login-branch-chip { display: inline-block; margin: -4px auto 6px; padding: 3px 12px; border-radius: 999px; background: #EAF3F1; color: #0B5D56; font-size: 12px; font-weight: 600; }
+.login-empty { font-size: 13px; color: var(--muted); margin: 14px 0 4px; }
