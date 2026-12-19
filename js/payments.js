@@ -276,7 +276,7 @@ Views.openEditPaymentModal = async function(paymentId, onSaved) {
       <label>طريقة الدفع<select name="method" class="input">${names.map(n => `<option ${n === p.method ? 'selected' : ''}>${U.esc(n)}</option>`).join('')}</select></label>
       <label>الطبيب
         <select name="doctorName" class="input" id="pay-edit-doctor">
-          <option value="">بدون تحديد</option>
+          ${currentDoc ? '' : '<option value="">بدون تحديد</option>'}
           ${docNames.map(n => `<option value="${U.esc(n)}" ${n === currentDoc ? 'selected' : ''}>${U.esc(n)}</option>`).join('')}
         </select>
         <small class="muted-sm">${visitDoc ? `الطبيب بيتحدد من الزيارة (د. ${U.esc(visitDoc)}) — لو غيّرته هنا هيتغيّر طبيب الزيارة نفسها.` : 'الطبيب اللي الدفعة بتتحسب عليه في حسابات الأطباء.'}</small>
@@ -292,6 +292,7 @@ Views.openEditPaymentModal = async function(paymentId, onSaved) {
     const delta = amount - Number(p.amount);
     if (amount > maxAllowed + 0.005) { U.toast(`المبلغ أكبر من سعر خدمات الحالة بـ ${U.money(caseR2(amount - maxAllowed))} — سجّل الخدمة اللي اتعملت الأول`, 'error'); return; }
     const chosen = String(d.doctorName || '').trim();
+    if (visitDoc && !chosen) { U.toast('مش مسموح تمسح دكتور الشيفت من الزيارة — الدكتور لازم يفضل مسجل', 'error'); return; }
     const docChanged = chosen !== currentDoc;
     if (docChanged && linkedVisit && !(await U.confirm(`الدفعة مربوطة بزيارة بتاريخ ${U.fmtDate(linkedVisit.date)}. تغيير الطبيب لـ ${chosen || 'بدون تحديد'} هيغيّر طبيب الزيارة كلها (وكل حساباتها). متابعة؟`))) return;
     const chosenPct = chosen ? await doctorPercentFor(chosen) : undefined;
