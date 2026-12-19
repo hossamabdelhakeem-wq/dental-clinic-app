@@ -796,3 +796,4 @@ body.ai-open .modal-overlay { padding-left: 424px; }
 
 .fu-modal-actions { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; padding-bottom: 46px; }
 .fu-modal-actions .btn { flex: 1 1 30%; white-space: nowrap; }
+.nav-icon svg { width: 15px; height: 15px; display: block; margin: 0 auto; }
