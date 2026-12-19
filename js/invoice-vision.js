@@ -8,33 +8,10 @@
    (Tesseract) زي الأول — يعني مفيش شاشة بتقف.
    ============================================================ */
 const VISION_PROXY = 'https://script.google.com/macros/s/AKfycbzYGu86g6ClnFr7kztMzEx-AjJ5zwiFRsk95GvRTvETSYo69lFKUzZcFMfaLeDdoK59WQ/exec';
-/* كود التفعيل: بيتكتب مرة واحدة على كل جهاز، بيتحفظ في المتصفح، والبروكسي بيفحصه في كل طلب.
-   الكود مش مكتوب في الكود ده — يعني اللي يقرا الصفحة يلاقي اللينك بس ومش يقدر يستخدمه. */
-const VISION_CODE_KEY = 'invVisionCode';
-function visionCode() { try { return localStorage.getItem(VISION_CODE_KEY) || ''; } catch (e) { return ''; } }
-function setVisionCode(c) { try { if (c) localStorage.setItem(VISION_CODE_KEY, c); else localStorage.removeItem(VISION_CODE_KEY); } catch (e) { } }
-function askVisionCode(wrong) {
-  return new Promise(function (resolve) {
-    const ov = document.createElement('div');
-    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:99999;padding:16px';
-    ov.innerHTML = '<div style="background:#fff;border-radius:12px;padding:18px;max-width:340px;width:100%;direction:rtl">' +
-      '<h3 style="margin:0 0 8px">كود تفعيل قراءة الفواتير</h3>' +
-      '<p style="margin:0 0 10px;font-size:14px;color:#555">' +
-      (wrong ? '<b style="color:#c0392b">الكود غلط.</b> ' : '') +
-      'اكتب كود العيادة. هيتحفظ على الجهاز ده ومش هيتطلب تاني.</p>' +
-      '<input id="vc-inp" class="input" inputmode="numeric" autocomplete="off" style="width:100%;margin-bottom:10px" placeholder="الكود">' +
-      '<div style="display:flex;gap:8px;justify-content:flex-end">' +
-      '<button type="button" class="btn btn-secondary" id="vc-cancel">إلغاء</button>' +
-      '<button type="button" class="btn btn-primary" id="vc-ok">موافق</button></div></div>';
-    document.body.appendChild(ov);
-    const inp = ov.querySelector('#vc-inp');
-    setTimeout(function () { inp.focus(); }, 60);
-    const done = function (v) { ov.remove(); resolve(v); };
-    ov.querySelector('#vc-ok').addEventListener('click', function () { done(String(inp.value || '').trim()); });
-    ov.querySelector('#vc-cancel').addEventListener('click', function () { done(''); });
-    inp.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') done(String(inp.value || '').trim()); });
-  });
-}
+/* مفيش كود بيتكتب. الصفحة بتبعت توكن ثابت جواها (مش بيتعرض للمستخدم) والبروكسي
+   بيرفض أي طلب من غيره، وفيه حد يومي وحد في الدقيقة جوه البروكسي نفسه عشان حصة
+   الحساب ما تتاكلش. */
+const VISION_APP = 'I1IrWNAmKp5ecnbpfMIsmwDY';
 
 const VISION_MAX_PAGES = 3;      /* أقصى عدد صفحات PDF بنبعتها */
 const VISION_MAX_SIDE = 1800;    /* أقصى بُعد للصورة قبل الإرسال */
@@ -93,7 +70,7 @@ async function visionExtractInvoice(file, onProgress) {
     res = await fetch(VISION_PROXY, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }, /* text/plain عشان مفيش preflight */
-      body: JSON.stringify({ code: visionCode(), images }),
+      body: JSON.stringify({ app: VISION_APP, images }),
       signal: ctrl.signal
     });
     body = await res.json();
@@ -102,7 +79,7 @@ async function visionExtractInvoice(file, onProgress) {
   }
   if (!body || !body.ok) {
     const err = new Error('vision: ' + ((body && body.error) || 'bad_response'));
-    if (body && body.error === 'bad_code') err.code = 'bad_code';
+    if (body && (body.error === 'bad_code' || body.error === 'bad_app')) err.code = 'bad_code';
     throw err;
   }
   const d = body.data || {};
@@ -154,22 +131,7 @@ async function visionExtractInvoice(file, onProgress) {
   extractInvoice = async function (file, onProgress) {
     if (visionOn()) {
       try {
-        if (!visionCode()) {
-          const c = await askVisionCode(false);
-          if (c) setVisionCode(c);
-        }
-        let v = null;
-        if (visionCode()) {
-          try {
-            v = await visionExtractInvoice(file, onProgress);
-          } catch (e) {
-            if (e && e.code === 'bad_code') {
-              setVisionCode('');
-              const c2 = await askVisionCode(true);
-              if (c2) { setVisionCode(c2); v = await visionExtractInvoice(file, onProgress); }
-            } else throw e;
-          }
-        }
+        const v = await visionExtractInvoice(file, onProgress);
         if (v && v.items && v.items.length) return v;
       } catch (e) {
         console.warn('قراءة الموديل ما نجحتش، هنقرا على الجهاز:', e && e.message);
