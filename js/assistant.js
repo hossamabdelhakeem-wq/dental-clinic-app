@@ -159,13 +159,58 @@ const Assistant = {
       syncFab();
     }
 
-    fab.addEventListener('click', () => this.toggle());
+    this.setupFabDrag(fab);
     panel.querySelector('#ai-close-btn').addEventListener('click', () => this.toggle(false));
     panel.querySelector('#ai-send').addEventListener('click', () => this.askFromInput());
     panel.querySelector('#ai-input').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); this.askFromInput(); }
     });
     panel.querySelector('#ai-settings-btn').addEventListener('click', () => goto('#settings'));
+  },
+
+  /* ---------- الزر العايم: صغير، بيتسحب لأي ركن، ومكانه محفوظ على الجهاز ---------- */
+  async fabCorner() {
+    try { const row = await DB.get('settings', 'aiFabCorner'); return (row && row.value) || 'bl'; } catch (e) { return 'bl'; }
+  },
+  applyFabCorner(corner) {
+    const c = ['bl', 'br', 'tl', 'tr'].includes(corner) ? corner : 'bl';
+    if (this.els && this.els.fab) this.els.fab.dataset.corner = c;
+    document.body.dataset.aifab = c;
+  },
+  async setupFabDrag(fab) {
+    let startX = 0, startY = 0, dragging = false, moved = false;
+    const down = (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      dragging = true; moved = false; startX = e.clientX; startY = e.clientY;
+      fab.classList.add('ai-fab-drag');
+      try { fab.setPointerCapture(e.pointerId); } catch (err) { }
+    };
+    const move = (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX, dy = e.clientY - startY;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 8) return;
+      moved = true;
+      fab.style.transform = `translate(${dx}px, ${dy}px)`;
+      e.preventDefault();
+    };
+    const up = async (e) => {
+      if (!dragging) return;
+      dragging = false;
+      fab.classList.remove('ai-fab-drag');
+      fab.style.transform = '';
+      if (!moved) return;                      /* دوسة عادية: الفتح بيتعمل في click */
+      /* الركن بيتحدد من مكان الصباع نفسه، مش من رسمة الزر */
+      if (!e || !isFinite(e.clientX) || !isFinite(e.clientY)) { this.applyFabCorner(fab.dataset.corner || 'bl'); return; }
+      const corner = (e.clientY < window.innerHeight / 2 ? 't' : 'b') + (e.clientX < window.innerWidth / 2 ? 'l' : 'r');
+      this.applyFabCorner(corner);
+      try { await DB.put('settings', { key: 'aiFabCorner', value: corner }); } catch (err) { }
+    };
+    fab.addEventListener('pointerdown', down);
+    window.addEventListener('pointermove', move, { passive: false });
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    fab.addEventListener('click', (e) => { if (moved) { e.preventDefault(); e.stopPropagation(); return; } this.toggle(); });
+    this.applyFabCorner(await this.fabCorner());
   },
 
   bindGlobal() {
