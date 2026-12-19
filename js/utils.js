@@ -131,12 +131,14 @@ const U = {
     overlay.innerHTML = `
       <div class="modal ${opts.wide ? 'modal-wide' : ''}">
         <div class="modal-header">
-          <h3>${title}</h3>
+          <h3></h3>
           <button class="modal-close" data-close>&times;</button>
         </div>
         <div class="modal-body">${bodyHTML}</div>
         ${footerHTML ? `<div class="modal-footer">${footerHTML}</div>` : ''}
       </div>`;
+    const titleEl = overlay.querySelector('.modal-header h3');
+    if (titleEl) titleEl.textContent = title;
     let dirty = false;
     const markDirty = (e) => { const t = e.target; if (t.type === 'file' || t.classList.contains('select-filter') || !t.closest('.modal-body')) return; dirty = true; };
     overlay.addEventListener('input', markDirty); overlay.addEventListener('change', markDirty);
