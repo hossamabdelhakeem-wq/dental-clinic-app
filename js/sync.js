@@ -517,12 +517,23 @@ async function fullResync() {
   return runSyncPass('both');
 }
 
+function supabaseKeyRole(key) {
+  /* بيرجّع نوع المفتاح من غير ما يبعت حاجة لأي مكان: anon / service_role ... */
+  try {
+    const parts = String(key || '').split('.');
+    if (parts.length !== 3) return '';
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    return String((JSON.parse(atob(b64)) || {}).role || '');
+  } catch (e) { return ''; }
+}
+
 async function diagnoseSync(urlRaw, keyRaw) {
   const url = normalizeSupabaseUrl(urlRaw);
   const key = String(keyRaw || '').trim();
   if (!navigator.onLine) return { ok: false, message: 'مفيش اتصال بالإنترنت على الجهاز ده دلوقتي.' };
   if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url)) return { ok: false, message: `الرابط شكله مش صح: ${url || '(فاضي)'}\nالشكل الصح: https://xxxxxxxx.supabase.co` };
   if (key.length < 20) return { ok: false, message: 'المفتاح (anon key) فاضي أو ناقص.' };
+  if (supabaseKeyRole(key) === 'service_role') return { ok: false, message: 'المفتاح ده مفتاح إدارة (service_role) — مينفعش يتحط في الصفحة، لأنه بيدي أي حد كل الصلاحيات ويتخطى كل قواعد الأمان. استخدم anon / publishable key بس.' };
   if (typeof supabase === 'undefined') return { ok: false, message: 'مكتبة Supabase ماتحمّلتش — أعد تشغيل البرنامج.' };
   const client = supabase.createClient(url, key);
   const missing = [];

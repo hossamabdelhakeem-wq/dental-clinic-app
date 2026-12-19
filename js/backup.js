@@ -10,6 +10,7 @@ Views.backup = async function(main) {
     <div class="card">
       <h3>نسخة احتياطية يدوية</h3>
       <p class="muted">يتم حفظ كل بيانات العيادة في ملف واحد (JSON) يمكنك تخزينه في أي مكان آمن (فلاشة، جوجل درايف، إلخ).</p>
+      <p class="muted-sm" style="color:#b3261e;font-weight:600">تنبيه أمان: الملف ده فيه مفتاح قاعدة البيانات (المزامنة) — أي حد يفتحه وياخده يقدر يوصل لكل بيانات العيادة. خليه في مكان آمن، ومتبعتوش لحد ومتحطهوش في لينك عام.</p>
       <button class="btn btn-primary" id="btn-backup-now">تحميل نسخة احتياطية الآن</button>
     </div>
     <div class="card">
@@ -61,7 +62,7 @@ async function doBackup() {
   a.href = url; a.download = `نسخة_احتياطية_عيادة_الاسنان_${U.todayISO()}.json`;
   document.body.appendChild(a); a.click(); a.remove();
   URL.revokeObjectURL(url);
-  U.toast('تم تحميل النسخة الاحتياطية');
+  U.toast('تم تحميل النسخة الاحتياطية — خليها في مكان آمن، فيها مفتاح قاعدة البيانات');
 }
 
 async function doRestore() {
