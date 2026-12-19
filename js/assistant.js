@@ -222,6 +222,7 @@ const Assistant = {
   },
 
   async readContext() {
+    if (typeof AssistantStats !== 'undefined') AssistantStats.reset();
     const g = this.activeGate();
     const ctx = {
       screen: this.screenLabel(),
@@ -381,131 +382,107 @@ const Assistant = {
     if (typeof el.focus === 'function') setTimeout(() => el.focus(), 250);
   },
 
-  /* ===================== قاعدة المعرفة ===================== */
-  topics: [
-    {
-      id: 'missing',
-      kw: ['ناقص', 'الحفظ', 'مقفول', 'مش راضي', 'مش عارف احفظ', 'ايه المطلوب', 'إيه المطلوب', 'كمّل'],
-      run: (ctx) => {
-        const g = ctx.gate;
-        if (!g || !g.missing.length) {
-          return { text: 'الحفظ مفتوح — مفيش ناقص في النموذج اللي قدامك. لو الشاشة مش مفتوح فيها نموذج، افتح «+ تسجيل زيارة» وهقولك ناقص إيه خطوة بخطوة.' };
-        }
-        const cards = g.missing.map((m) => {
-          const e = Assistant.explainMissing(m);
-          return { title: m, body: e.why + '\n' + e.fix, field: m };
-        });
-        return { text: `الحفظ مقفول لأن ناقص ${g.missing.length} حاجة. دي كل واحدة وليه:`, cards };
-      }
-    },
-    {
-      id: 'next',
-      kw: ['الخطوة', 'اعمل ايه', 'أعمل إيه', 'بعد كده', 'الجاي'],
-      run: (ctx) => {
-        const g = ctx.gate;
-        if (g && g.missing.length) return { text: `الخطوة الجاية: ${g.missing[0]} — ${Assistant.explainMissing(g.missing[0]).fix}` };
-        if (ctx.facts.canMoney !== false && ctx.facts.unlinkedPayments && ctx.facts.unlinkedPayments.count) {
-          return { text: `مفيش ناقص في النموذج. بس فيه ${ctx.facts.unlinkedPayments.count} دفعة غير منسوبة لدكتور بقيمة ${U.money(ctx.facts.unlinkedPayments.total)} — دي بتخلي تقرير الأطباء ناقص. اربطها بزيارة أو حدد الدكتور.` };
-        }
-        return { text: 'مفيش حاجة معلقة على الشاشة دي. لو عايز، اسألني عن المتابعة أو المعمل أو نسبة الدكتور.' };
-      }
-    },
-    {
-      id: 'followup',
-      kw: ['متابعة', 'متابعه', 'دفع المتابعة'],
-      run: () => ({
-        text: 'المتابعة بتمشي كده: الخدمة القديمة بتظهر كمرجع بسعرها القديم ومش بتتحسب تاني. أي دفعة بتتاخد في المتابعة بتتخصم من رصيد الخدمة الأصلية. ولو الدفع زاد عن سعر الخدمة، الحفظ بيقف ويطلب منك تضيف الخدمة الجديدة بسعرها — لأن الزيادة غالبًا خدمة اتعملت وما اتسجلتش.'
-      })
-    },
-    {
-      id: 'over',
-      kw: ['زيادة', 'اكبر من السعر', 'أكبر من السعر', 'دفع زيادة', 'المدفوع اكتر'],
-      run: () => ({
-        text: 'لو المدفوع أكبر من سعر الخدمة، البرنامج بيقف الحفظ ويوريك الزيادة كام. ضيف الخدمة اللي اتعملت بسعرها والحفظ يفتح. المبلغ الزيادة بيفضل في سجل الدفعات زي ما هو.'
-      })
-    },
-    {
-      id: 'doctor',
-      kw: ['نسبة الدكتور', 'نسبة الطبيب', 'حساب الدكتور', 'مستحق'],
-      run: () => ({
-        text: 'نسبة الدكتور بتتحسب على إجمالي دخل الحالات، من غير خصم المعمل. وفي دورة الحسابات، الربح بينزل باللي اتدفع للدكتور فعلًا في الشهر، مش بالمستحق — المستحق بيتكتب في كشف حسابه انت بإيدك.'
-      })
-    },
-    {
-      id: 'lab',
-      kw: ['معمل', 'المعمل', 'مختبر'],
-      run: () => ({
-        text: 'المعمل بيتسجل على الحالة نفسها: «فيه معمل» ← تكلفة ← مدفوع للمعمل ولا دين. بيتسجل مصروف «معمل» على تاريخ الزيارة ومربوط بالحالة، وبيفضل بره كشف حساب الدكتور. لو لسه دين، بيتحوّل مصروف لما تدوس «تم السداد».'
-      })
-    },
-    {
-      id: 'expense',
-      kw: ['مصروف', 'مصروفات', 'دين', 'مسدد', 'تم السداد'],
-      run: () => ({
-        text: 'كل مصروف لازم يتحدد «دين» أو «مسدد» — مفيش افتراضي. الدين بيفضل على العيادة، ولما بتدفعه بتدوس «تم السداد» فبيتحول مصروف في الشهر اللي اتدفع فيه. وبند المصروف هو اللي بيحدد هل التكلفة على الحالة (معمل، مواد) ولا مصروف تشغيل للعيادة.'
-      })
-    },
-    {
-      id: 'supplier',
-      kw: ['فاتورة مورد', 'مورد', 'فاتورة'],
-      run: () => ({
-        text: 'فاتورة المورد بتترفع من المخزن، والأصناف بتدخل المخزون، وقيمتها كلها بتدخل الديون. مش بتتحول مصروف غير لما تدوس «تم السداد».'
-      })
-    },
-    {
-      id: 'duplicate',
-      kw: ['نفس الرقم', 'مكرر', 'الرقم موجود', 'عائلة', 'فرد من العائلة'],
-      run: () => ({
-        text: 'لو كتبت رقم موجود قبل كده، البرنامج بيوقف ويعرض الملفات اللي بنفس الرقم. لو ده فرد من العائلة، استخدم «إضافة فرد من العائلة» — كل ملف بيفضل منفصل باسمه وحسابه وزياراته. ولو المريض نفسه، افتح ملفه القديم بدل ما تعمل ملف جديد.'
-      })
-    },
-    {
-      id: 'unlinked',
-      kw: ['غير منسوبة', 'منسوبة', 'من غير زيارة', 'تقرير الأطباء'],
-      run: (ctx) => {
-        if (ctx.facts.canMoney === false) return { text: 'الدفعات محتاجة صلاحية المدفوعات.' };
-        const f = ctx.facts.unlinkedPayments || { count: 0, total: 0 };
-        return { text: `الدفعة «غير المنسوبة» هي دفعة مش مربوطة بزيارة عليها دكتور. دلوقتي فيه ${f.count} دفعة بقيمة ${U.money(f.total)}. اربطها بزيارة أو حدد الدكتور عليها عشان تدخل في حسابه.` };
-      }
-    },
-    {
-      id: 'who',
-      kw: ['مين سجل', 'غير معروف', 'مين دخل'],
-      run: () => ({
-        text: 'كل زيارة ودفعة ومصروف بيتسجل مين عملها. اللي بيظهر «غير معروف» ده إدخال من جهاز مش عليه حساب موظف مسجل دخول.'
-      })
-    },
-    {
-      id: 'cycle',
-      kw: ['دورة الحسابات', 'تقفيل', 'صافي', 'ربح'],
-      run: () => ({
-        text: 'دورة الحسابات بتقفل فترة: الإيراد ← المعمل ← اللي اتدفع للأطباء فعلًا ← مصروفات التشغيل ← صافي ربح العيادة، وكل بند بنسبته من الإيراد. بتختار الفترة من فوق وتقدر تفتح كل بند بالتفصيل وتصدّره Excel.'
-      })
-    },
-    {
-      id: 'suggest',
-      kw: ['اقترح', 'اقتراح', 'سعر الخدمة', 'خدمة ايه', 'أسعار'],
-      run: (ctx) => Assistant.suggestService(ctx)
-    },
-    {
-      id: 'balance',
-      kw: ['عليه كام', 'المديونية', 'مديون', 'رصيد', 'عليه فلوس'],
-      run: (ctx) => Assistant.answerBalance(ctx)
-    },
-    {
-      id: 'today',
-      kw: ['النهاردة', 'اليوم', 'فيه ايه', 'فيه إيه', 'ملخص'],
-      run: (ctx) => {
-        const f = ctx.facts;
-        if (f.canMoney === false) return { text: 'ملخص الفلوس محتاج صلاحية المدفوعات. أقدر أقولك ناقص إيه في الزيارة أو أشرح أي قاعدة.' };
-        const parts = [];
-        if (f.todayAppointments != null) parts.push(`مواعيد النهاردة: ${f.todayAppointments}`);
-        if (f.unlinkedPayments) parts.push(`دفعات غير منسوبة: ${f.unlinkedPayments.count} بقيمة ${U.money(f.unlinkedPayments.total)}`);
-        if (f.debtors) parts.push(`مرضى عليهم متبقي: ${f.debtors.count} بإجمالي ${U.money(f.debtors.total)}`);
-        return { text: parts.length ? parts.join(' · ') : 'مفيش أرقام محتاجة انتباه دلوقتي.' };
-      }
-    }
+  /* ===================== مطابقة السؤال ===================== */
+  /* أسئلة الأرقام: كل واحدة ليها دالة في assistant-stats.js */
+  statIntents: [
+    { id: 'revenue', kw: ['دخل الشهر', 'الايراد', 'الإيراد', 'ايراد', 'إيراد', 'دخلنا كام', 'كسبنا كام', 'مبيعات', 'الشهر ده عن', 'مقارنة بالشهر'], run: () => AssistantStats.revenueCompare() },
+    { id: 'trend', kw: ['اتجاه', 'اخر 6 شهور', 'آخر 6 شهور', 'آخر ست شهور', 'تطور', 'الاشهر اللي فاتت'], run: () => AssistantStats.trend() },
+    { id: 'debts', kw: ['اكبر مديونيات', 'أكبر مديونيات', 'اكتر مديونية', 'مين عليه', 'المديونيات', 'المديونيه', 'عليهم فلوس'], run: () => AssistantStats.topDebts() },
+    { id: 'services', kw: ['اكتر خدمة', 'أكثر خدمة', 'اعلي خدمة', 'أعلى خدمة', 'الخدمات', 'خدمة بتجيب', 'ايه اللي بيجيب'], run: () => AssistantStats.topServices() },
+    { id: 'busy', kw: ['زحمة', 'زحمه', 'مشغول', 'اكتر يوم', 'أكثر يوم', 'الشفيت', 'ايام الشغل', 'أيام الشغل'], run: () => AssistantStats.busy() },
+    { id: 'doctors', kw: ['دخل الاطباء', 'دخل الأطباء', 'حسابات الاطباء', 'حسابات الأطباء', 'مستحقات الاطباء', 'لسه له', 'نسبة الدكتور'], run: () => AssistantStats.doctorIncome() },
+    { id: 'anomalies', kw: ['غريب', 'غريبة', 'شاذ', 'حاجة غلط', 'حاجات غريبة', 'مش طبيعي', 'محتاج انتباه', 'راجع ايه', 'في حاجة غلط'], run: () => AssistantStats.anomalies() },
+    { id: 'lapsed', kw: ['مارجعوش', 'مش بيرجعوا', 'غابوا', 'فترة طويلة', '6 شهور', 'ست شهور', 'ما جوش'], run: () => AssistantStats.lapsed() },
+    { id: 'labshare', kw: ['نسبة المعمل', 'المعمل نسبة', 'تكلفة المعمل', 'المعمل من الايراد', 'المعمل', 'المختبر'], run: () => AssistantStats.labShare() },
+    { id: 'summary', kw: ['ملخص الشهر', 'ملخص', 'الوضع المالي', 'الشهر عامل ايه', 'الشهر عامل إيه', 'نظرة عامة'], run: () => AssistantStats.monthSummary() }
   ],
+
+  /* كلمات بتفضّل موضوع معين لما تكون موجودة في السؤال */
+  statHints: {
+    services: ['خدمة', 'خدمات'],
+    labshare: ['معمل'],
+    busy: ['زحم', 'شيفت', 'يوم'],
+    anomalies: ['غريب', 'شاذ', 'مش طبيعي', 'انتباه'],
+    lapsed: ['رجع', 'غاب', 'مش بيجي'],
+    debts: ['مديون', 'عليه'],
+    doctors: ['دكتور', 'اطباء', 'أطباء'],
+    summary: ['ملخص']
+  },
+
+  matchStat(q) {
+    let best = null, score = 0;
+    for (const it of this.statIntents) {
+      let s = 0;
+      for (const k of it.kw) { const nk = this.normalize(k); if (q.includes(nk)) s += nk.length; }
+      const hints = this.statHints[it.id] || [];
+      const hinted = hints.some((h) => q.includes(this.normalize(h)));
+      if (hinted) s += 8;
+      if (!s) continue;
+      if (s > score) { score = s; best = it; }
+    }
+    return score >= 4 ? best : null;
+  },
+
+  screenAliases: {
+    dashboard: ['لوحة التحكم', 'الرئيسية', 'الداشبورد'],
+    patients: ['المرضى', 'المرضى', 'ملف المريض', 'ملفات المرضى'],
+    appointments: ['المواعيد', 'المواعيد', 'الحجز'],
+    visits: ['الزيارات', 'الزيارة', 'العلاجات'],
+    prescriptions: ['الروشتة', 'الروشتات', 'الروشته'],
+    treatmentplans: ['خطط العلاج', 'خطة العلاج'],
+    payments: ['المدفوعات', 'الدفعات'],
+    debts: ['المديونيات', 'المديونيه'],
+    expenses: ['المصروفات', 'المصاريف'],
+    doctors: ['حسابات الاطباء', 'حسابات الأطباء', 'كشف حساب الدكتور'],
+    cycle: ['دورة الحسابات', 'تقفيل الحسابات'],
+    reports: ['التقارير', 'التقرير'],
+    inventory: ['المخزون', 'فواتير الموردين', 'المخزن'],
+    settings: ['الاعدادات', 'الإعدادات', 'الصلاحيات'],
+    backup: ['النسخ الاحتياطي', 'النسخة الاحتياطية', 'الباك اب']
+  },
+
+  matchScreen(q) {
+    let best = null, score = 0;
+    Object.entries(this.screenAliases).forEach(([key, list]) => {
+      list.forEach((alias) => {
+        const na = this.normalize(alias);
+        if (q.includes(na) && na.length > score) { score = na.length; best = key; }
+      });
+    });
+    return best;
+  },
+
+  screenAnswer(key) {
+    const s = (typeof KB_SCREENS !== 'undefined') ? KB_SCREENS[key] : null;
+    if (!s) return null;
+    const cards = [];
+    if (s.how && s.how.length) cards.push({ title: 'إزاي تشتغل', body: s.how.map((h, i) => `${i + 1}) ${h}`).join('\n') });
+    if (s.rules && s.rules.length) cards.push({ title: 'قواعد لازم تعرفها', body: s.rules.map(r => '• ' + r).join('\n') });
+    return { text: `${s.label}: ${s.what}`, cards };
+  },
+
+  /* رسائل البرنامج اللي بتوقف الإدخال */
+  matchError(q) {
+    const list = (typeof KB_ERRORS !== 'undefined') ? KB_ERRORS : [];
+    let best = null, len = 0;
+    list.forEach((e) => {
+      const ne = this.normalize(e.match);
+      if (q.includes(ne) && ne.length > len) { len = ne.length; best = e; }
+    });
+    return best;
+  },
+
+  matchTopic(q) {
+    const list = (typeof KB_TOPICS !== 'undefined') ? KB_TOPICS : [];
+    let best = null, score = 0;
+    list.forEach((t) => {
+      let s = 0;
+      t.kw.forEach((k) => { const nk = this.normalize(k); if (q.includes(nk)) s += nk.length; });
+      if (s > score) { score = s; best = t; }
+    });
+    return score >= 4 ? best : null;
+  },
+
 
   normalize(s) {
     return String(s || '')
@@ -518,17 +495,59 @@ const Assistant = {
 
   async localAnswer(question, ctx) {
     const q = this.normalize(question);
-    let best = null, bestScore = 0;
-    for (const t of this.topics) {
-      let score = 0;
-      for (const k of t.kw) if (q.includes(this.normalize(k))) score += this.normalize(k).length;
-      if (score > bestScore) { best = t; bestScore = score; }
+    if (!q) return { text: 'اكتب سؤالك وأنا أجاوب.' };
+
+    /* 1) رسالة خطأ من البرنامج: نشرحها ونقول الحل */
+    const err = this.matchError(q);
+    if (err) return { text: err.body };
+
+    /* 2) سؤال أرقام: بنحسب من السجلات نفسها */
+    const stat = this.matchStat(q);
+    if (stat) {
+      if (ctx.facts && ctx.facts.canMoney === false) {
+        return { text: 'أرقام الفلوس والحسابات محتاجة صلاحية المدفوعات. كلّم د. حسام لو محتاجها.' };
+      }
+      try { return await stat.run(); }
+      catch (e) { return { text: 'حصلت مشكلة وأنا بحسب الأرقام دي، فمش هديك رقم مش متأكد منه. جرّب تاني أو افتح الشاشة اللي بتخصها.' }; }
     }
-    if (best && bestScore > 0) return await best.run(ctx);
+
+    /* 3) المريض عليه كام */
+    if (q.includes('عليه كام') || q.includes('مديون') || q.includes('رصيده')) return this.answerBalance(ctx);
+
+    /* 4) «ناقص إيه» في النموذج المفتوح */
+    if (q.includes('ناقص') || q.includes('الحفظ') || q.includes('مقفول')) {
+      const g = ctx.gate;
+      if (g && g.missing.length) {
+        return {
+          text: `الحفظ مقفول لأن ناقص ${g.missing.length} حاجة:`,
+          cards: g.missing.map((m) => {
+            const e = Assistant.explainMissing(m);
+            return { title: m, body: e.why + '\n' + e.fix, field: m };
+          })
+        };
+      }
+      return { text: 'مفيش ناقص في النموذج اللي قدامك — الحفظ مفتوح. لو الشاشة مش فيها نموذج، افتح «+ تسجيل زيارة» أو «+ تسجيل دفعة» وهقولك ناقص إيه.' };
+    }
+
+    /* 5) قاعدة أو «إزاي أعمل…» من قاعدة المعرفة */
+    const topic = this.matchTopic(q);
+    if (topic) return { text: topic.body };
+
+    /* 6) سؤال عن شاشة: نشرحها كلها */
+    const screenKey = this.matchScreen(q);
+    if (screenKey) {
+      const ans = this.screenAnswer(screenKey);
+      if (ans) return ans;
+    }
+
+    /* 7) اقتراح خدمة وسعر */
+    if (q.includes('اقترح') || q.includes('سعر ايه') || q.includes('اكتب سعر')) return this.suggestService(ctx);
+
+    /* 8) مش متأكد: نقول بصراحة، ونقترح اللي بنعرفه */
     if (ctx.gate && ctx.gate.missing.length) {
       const g = ctx.gate;
       return {
-        text: `مش متأكد إني فهمت السؤال ده. اللي شايفه دلوقتي إن الحفظ مقفول وناقص ${g.missing.length} حاجة — دي التفاصيل:`,
+        text: `مش متأكد إني فهمت السؤال ده، ومش هخمّن. اللي شايفه دلوقتي إن الحفظ مقفول وناقص ${g.missing.length} حاجة:`,
         cards: g.missing.map((m) => {
           const e = Assistant.explainMissing(m);
           return { title: m, body: e.why + '\n' + e.fix, field: m };
@@ -536,7 +555,7 @@ const Assistant = {
       };
     }
     return {
-      text: 'مش متأكد من الإجابة دي، ومش هخمّن. أقدر أساعدك في: ناقص إيه في الزيارة، المتابعة والدفع الزيادة، المعمل والديون، نسبة الدكتور، الدفعات غير المنسوبة، والمديونيات. لو السؤال بره ده، اسأل د. حسام.'
+      text: 'مش متأكد من الإجابة دي، ومش هخمّن. اللي أعرفه كويس: خطوات الإدخال وقواعد الحفظ، رسائل البرنامج اللي بتوقفك، المصروفات والديون والمعمل، حسابات الأطباء ودورة الحسابات، المخزون وفواتير الموردين، الصلاحيات والنسخ الاحتياطي والمزامنة، وأرقام الشهر (الإيراد، المديونيات، الخدمات، الشيفتات، المعمل). جرّب تسألني عن واحدة منهم، أو اسأل د. حسام.'
     };
   },
 
@@ -670,12 +689,18 @@ const Assistant = {
       payments: ['الدفعات غير المنسوبة إيه؟', 'المريض عليه كام؟'],
       expenses: ['الفرق بين دين ومسدد؟', 'المعمل بيتسجل إزاي؟'],
       inventory: ['فاتورة المورد بتتحول مصروف امتى؟'],
-      doctors: ['نسبة الدكتور بتتحسب إزاي؟'],
-      cycle: ['دورة الحسابات بتقفل إزاي؟'],
+      doctors: ['حسابات الأطباء الشهر ده', 'دورة الحسابات بتقفل إزاي؟'],
+      cycle: ['ملخص الشهر', 'المعمل نسبة من الإيراد كام؟'],
       patients: ['لو الرقم مكرر أعمل إيه؟', 'إزاي أضيف فرد من العائلة؟'],
-      dashboard: ['فيه إيه النهاردة؟', 'ناقص إيه؟']
+      appointments: ['إزاي أحجز موعد؟'],
+      prescriptions: ['إزاي أعمل روشتة؟'],
+      reports: ['إيه التقارير الموجودة؟'],
+      settings: ['الصلاحيات بتتظبط إزاي؟', 'المزامنة بتشتغل إزاي؟'],
+      backup: ['إزاي آخد نسخة احتياطية؟'],
+      debts: ['أكبر المديونيات', 'إزاي أعفي مريض؟'],
+      dashboard: ['الدخل الشهر ده', 'أكبر المديونيات', 'حاجات غريبة في الأرقام']
     };
-    return byRoute[(APP_STATE.route || '')] || ['ناقص إيه؟', 'الخطوة الجاية', 'فيه إيه النهاردة؟'];
+    return byRoute[(APP_STATE.route || '')] || ['الدخل الشهر ده', 'أكبر المديونيات', 'حسابات الأطباء الشهر ده', 'ناقص إيه؟'];
   },
 
   render(scrollMode) {
