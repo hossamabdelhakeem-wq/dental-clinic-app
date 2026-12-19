@@ -141,8 +141,9 @@ const BRANCH = {
     const saved = await DB.get('settings', 'branchView');
     const last = (saved && saved.value && (saved.value === this.ALL || this.byId(saved.value)))
       ? saved.value : this.defaultBranch().syncId;
-    const picked = await this.openChooser(last);
+    /* بنعلّم إن الشاشة اتفتحت قبل ما نستنى الاختيار، عشان مزامنة تانية ما تفتحش شاشة تانية فوقها */
     this.gateShown = true;
+    const picked = await this.openChooser(last);
     /* نفس مسار السويتشر بالظبط: بيحفظ الاختيار ويرسم من جديد */
     await this.setCurrent(picked, { silent: true });
     return picked;
