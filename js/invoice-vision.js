@@ -172,6 +172,42 @@ function visionReadProblem(ex) {
 }
 function visionPause(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
+/* سبب فشل القراءة السحابية بلغة مفهومة. لو السبب مش معروف بنكتب كوده بين
+   قوسين عشان يبان في أي سكرين شوت بدل رسالة عامة. */
+function visionReasonText(code) {
+  const c = String(code || '');
+  if (c === 'busy' || c === 'rate' || c === 'too_many' || c === 'lock') return 'القراءة السحابية مشغولة دلوقتي — استنى دقيقة وجرّب تاني';
+  if (c === 'quota' || c === 'daily' || c === 'cap' || c === 'daily_cap') return 'القراءة السحابية وصلت حدها لليوم — جرّب بكرة أو أدخل الفاتورة يدويًا';
+  if (c === 'bad_app' || c === 'bad_code' || c === 'forbidden') return 'نسخة البرنامج اللي عندك قديمة — اعمل تحديث للصفحة وجرّب تاني';
+  if (c === 'short_names' || c === 'total_gap' || c === 'no_total' || c === 'no_items') return 'أسماء الأصناف طلعت متقطعة — صوّر الفاتورة أوضح';
+  if (c === 'abort' || c === 'bad_response' || c === 'network_down' || c === 'error') return 'القراءة السحابية مش راضية ترد — اتأكد من النت وجرّب تاني';
+  return 'القراءة السحابية ما نجحتش' + (c ? ' (' + c + ')' : '');
+}
+
+/* تنبيه إن الصفحة شغالة بنسخة قديمة من الملف — ده اللي بيخلي الإصلاحات ما توصلوش */
+const VISION_BUILD = '2026-12-19.7';
+function visionVersionWatch() {
+  try {
+    fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || !d.vision || d.vision === VISION_BUILD) return;
+        if (document.getElementById('ver-bar')) return;
+        const bar = document.createElement('div');
+        bar.id = 'ver-bar';
+        bar.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:99999;background:#1e3a5f;color:#fff;padding:10px 14px;font:600 14px system-ui;display:flex;justify-content:space-between;align-items:center;gap:10px;box-shadow:0 -2px 8px rgba(0,0,0,.2)';
+        bar.innerHTML = '<span>فيه نسخة أحدث من البرنامج — التحديث بيصلّح قراءة الفواتير</span>';
+        const b = document.createElement('button');
+        b.textContent = 'تحديث';
+        b.style.cssText = 'background:#fff;color:#1e3a5f;border:0;border-radius:8px;padding:6px 14px;font:700 14px system-ui';
+        b.onclick = function () { location.reload(); };
+        bar.appendChild(b);
+        document.body.appendChild(bar);
+      })
+      .catch(function () { /* لو version.json مش موجود، مفيش حاجة نعملها */ });
+  } catch (e) { /* مش هيوقف حاجة */ }
+}
+
 /* ---------- التركيب على شاشة رفع الفاتورة ---------- */
 (function () {
   /* نغلّف extractInvoice: نحاول بالسحابة (بإعادة محاولة)، وبعدين الجهاز،
@@ -204,9 +240,15 @@ function visionPause(ms) { return new Promise(function (r) { setTimeout(r, ms); 
     say('بنقرأ على الجهاز…');
     let local = null;
     try { local = await localExtract(file, onProgress); } catch (e) { local = null; }
-    if (local && !visionReadProblem(local)) return local;
-    const err = new Error('أسماء الأصناف طلعت متقطعة — جرّب ترفع الفاتورة تاني أو صوّرها أوضح');
+    if (local) {
+      const lwhy = visionReadProblem(local);
+      if (!lwhy) return local;
+      if (!lastWhy) lastWhy = lwhy;
+    }
+    /* الرسالة بتقول السبب الحقيقي: مشغولة، حد يومي، نسخة قديمة، نت، ولا صورة مش واضحة */
+    const err = new Error(visionReasonText(lastWhy));
     err.code = 'read_unclear';
+    err.reason = lastWhy || '';
     throw err;
   };
 
@@ -310,4 +352,8 @@ function visionPause(ms) { return new Promise(function (r) { setTimeout(r, ms); 
     if (ex && ex.source === 'vision') { fixLabel(); setTimeout(fixLabel, 60); setTimeout(fixLabel, 250); }
     return r;
   };
+
+  /* نشيك إن الصفحة شغالة بنفس نسخة الملف اللي على السيرفر */
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', visionVersionWatch);
+  else visionVersionWatch();
 })();
