@@ -34,8 +34,8 @@ function computeDescale(patients, visits, vsv, today) {
 const DASH = { mode: 'day', day: null, month: null, descaleAll: false, descaleContacted: false };
 
 Views.dashboard = async function(main) {
-  const [patients, visits, payments, expenses, appointments, allVS, expCats, statuses] = await Promise.all([
-    DB.all('patients'), DB.all('visits'), DB.all('payments'), DB.all('expenses'), DB.all('appointments'), DB.all('visitServices'), DB.all('expenseCategories'), DB.all('appointmentStatuses'),
+  const [patients, visits, payments, expenses, appointments, allVS, expCats, statuses, plans] = await Promise.all([
+    DB.all('patients'), DB.all('visits'), DB.all('payments'), DB.all('expenses'), DB.all('appointments'), DB.all('visitServices'), DB.all('expenseCategories'), DB.all('appointmentStatuses'), DB.all('treatmentPlans'),
   ]);
   if (!DASH.day) { DASH.day = U.todayISO(); DASH.month = DASH.day.slice(0, 7); }
   const isDay = DASH.mode === 'day';
@@ -73,6 +73,16 @@ Views.dashboard = async function(main) {
   const canAppt = canDo('appointments'), canVisit = canDo('visits');
   const today = U.todayISO(), canPat = canDo('patients');
   const ds = computeDescale(patients, visits, allVS, today);
+  /* الحالات المفتوحة — نفس الحساب اللي في شاشة متابعة العلاج (مصدر واحد) */
+  const fuOpen = (typeof fuBuildCases === 'function')
+    ? fuBuildCases({ patients, visits, visitServices: allVS, payments, plans: plans || [], appointments, today, clinicName: clinic, gapDays: 30 }).filter(c => c.eligible)
+    : [];
+  const fuOldest = fuOpen.reduce((m, c) => Math.max(m, c.daysSince == null ? 0 : c.daysSince), 0);
+  const followupHTML = `<div class="card" id="followup-card">
+      <div class="card-header-row"><h3><a class="card-link" href="#followups">📩 متابعة العلاج — حالات مفتوحة (${fuOpen.length})</a></h3>
+        <a class="btn btn-sm btn-primary" href="#followups">افتح القائمة</a></div>
+      <p class="muted-sm">${fuOpen.length ? `${fuOpen.length} حالة مستنية استكمال العلاج · أقدم واحدة من ${fuOldest} يوم · رسالة جاهزة لكل مريض من غير أي ذكر للفلوس` : 'مفيش حالات مفتوحة دلوقتي'}</p>
+    </div>`;
   const dsRow = (x) => { const p = x.p; return `<tr><td><a href="#patients/${p.id}">${U.esc(p.fullName)}</a></td><td>${U.esc(p.phone || '')}</td><td>${U.fmtDate(x.last)}</td><td>${monthsBetween(x.last, today)} شهر</td>
     <td style="white-space:nowrap">${canPat ? `${p.phone ? `<button class="btn btn-sm" data-wa="${U.esc(U.waLink(p.phone, `السلام عليكم ${p.fullName}، عدّى أكتر من 6 شهور على آخر تنظيف جير لحضرتك عندنا في ${clinic} (${U.fmtDate(x.last)}). تنظيف الجير كل 6 شهور بيحافظ على صحة اللثة والأسنان. تحب نحجزلك موعد؟`))}">واتساب</button> ` : ''}<button class="btn btn-sm btn-primary" data-ds-done="${p.id}">تم التواصل</button>` : ''}</td></tr>`; };
   const descaleHTML = (ds.due.length || ds.contacted.length) ? `
@@ -134,6 +144,7 @@ Views.dashboard = async function(main) {
       </div>
     </div>
     ${descaleHTML}
+    ${followupHTML}
     <div class="two-col">
       <div class="card">
         <h3>${isDay ? 'الإيرادات - آخر 14 يومًا حتى ' + label : 'الإيرادات اليومية - ' + label}</h3>
