@@ -101,6 +101,7 @@ async function runReport(main, rangeKey, fromV, toV) {
   const planDone = plans.filter(p=>p.status==='مكتمل').reduce((s,p)=>s+Number(p.price||0),0);
 
   const out = main.querySelector('#rep-output');
+  if (!out) return;   /* الشاشة اتغيّرت والفلتر لسه بيحسب (تبديل فرع أو تنقل سريع) */
   out.innerHTML = `
     <div class="report-range-label">الفترة من ${U.fmtDate(from)} إلى ${U.fmtDate(to)}</div>
 
