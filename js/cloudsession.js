@@ -1,23 +1,17 @@
 /* =========================================================
-   cloudsession.js — جلسة الجهاز مع قاعدة البيانات
-   البرنامج كان بيقرا ويكتب في السحابة بمفتاح عام مكشوف في كل جهاز.
-   دلوقتي الجهاز بياخد «جلسة» بعد ما الموظف يدخل باسمه ورقمه السري،
-   والسحابة بترفض أي طلب من غير جلسة سارية — حتى لو معاه المفتاح العام.
-   - الجلسة بتتجدد لوحدها في الخلفية، فمفيش موظف بيتقفل عليه في نص الشغل.
-   - الجهاز من غير جلسة بيفضل شغال محليًا، والمزامنة بس هي اللي بتقف.
+   cloudsession.js — جلسة السحابة مربوطة بجلسة الجهاز
+   الجهاز مبياخدش أي حاجة دائمة: أول ما الموظف يدخل بالاسم والرقم السري،
+   بنطلب من السحابة «جلسة» بتقعد في الذاكرة بس. أول ما يقفل البرنامج،
+   أو يقفل الجهاز بعد ١٠ دقايق سكون، أو يعمل خروج — الجلسة بتتمسح وبتتلغى،
+   والمرة الجاية لازم يدخل بالرقم السري تاني.
+   - من غير جلسة: السحابة بترفض أي قراءة أو كتابة، حتى لو معاه المفتاح العام.
+   - النت لو قطع في نص الشغل: الجلسة بتفضل في الذاكرة، والمزامنة بترجع لوحدها.
    ========================================================= */
 const CloudSession = {
-  data: null,
+  data: null,          /* في الذاكرة بس — مفيش أي حفظ على الجهاز */
   _renewing: null,
 
-  async load() {
-    try { const row = await DB.get('settings', 'cloudSession'); this.data = row ? row.value : null; }
-    catch (e) { this.data = null; }
-    return this.data;
-  },
-  async save(v) { this.data = v; await DB.put('settings', { key: 'cloudSession', value: v }); },
-  async clear() { this.data = null; try { await DB.delete('settings', 'cloudSession'); } catch (e) { } },
-
+  load() { return this.data; },
   token() { return (this.data && this.data.token) ? this.data.token : ''; },
   role() { return this.data ? (this.data.app_role || '') : ''; },
   branchId() { return this.data ? (this.data.branch_id || null) : null; },
@@ -25,14 +19,15 @@ const CloudSession = {
   isAdmin() { return this.role() === 'admin'; },
   expiresAt() { return (this.data && this.data.expires_at) ? Date.parse(this.data.expires_at) : 0; },
   valid() { return !!this.token() && this.expiresAt() > Date.now(); },
-  /* الجلسة بتتجدد قبل ما تنتهي بـ ٦ ساعات، عشان جهاز مقفول أسبوعين يشتغل أول ما يفتح */
-  needsRenew() { return this.token() && (this.expiresAt() - Date.now()) < 6 * 3600 * 1000; },
+  /* جلسة طويلة مفتوحة: بنجدد قبل ما تخلص بساعة، من غير ما نطلب الرقم السري تاني */
+  needsRenew() { return this.token() && (this.expiresAt() - Date.now()) < 60 * 60 * 1000; },
 
-  async rpc(fn, args) {
+  async rpc(fn, args, token) {
     const cfg = await getSyncConfig();
     if (!cfg.url || !cfg.anonKey) throw new Error('المزامنة مش مظبوطة');
     const headers = { 'Content-Type': 'application/json', 'apikey': cfg.anonKey };
-    if (this.token()) headers['x-clinic-session'] = this.token();
+    const t = token || this.token();
+    if (t) headers['x-clinic-session'] = t;
     const res = await fetch(normalizeSupabaseUrl(cfg.url) + '/rest/v1/rpc/' + fn, {
       method: 'POST', headers, body: JSON.stringify(args || {})
     });
@@ -40,15 +35,16 @@ const CloudSession = {
     return res.json();
   },
 
-  /* دخول الجهاز: الاسم + الرقم السري زي ما هما */
+  /* الدخول: نفس الاسم والرقم السري، والجلسة بتقعد في الذاكرة */
   async login(name, pin) {
     try {
       const r = await this.rpc('clinic_login', { p_name: name, p_pin: pin });
       if (r && r.ok) {
-        await this.save({
+        this.data = {
           token: r.token, expires_at: r.expires_at, branch_id: r.branch_id,
-          app_role: r.app_role, name: r.name, staff_id: r.staff_id, savedAt: new Date().toISOString()
-        });
+          app_role: r.app_role, name: r.name, staff_id: r.staff_id
+        };
+        if (typeof resetSyncClient === 'function') resetSyncClient();
       }
       return r || { ok: false, error: 'unknown' };
     } catch (e) { return { ok: false, error: 'offline', message: e.message }; }
@@ -60,14 +56,8 @@ const CloudSession = {
     this._renewing = (async () => {
       try {
         const r = await this.rpc('clinic_refresh', { p_token: this.token() });
-        if (r && r.ok) {
-          this.data.expires_at = r.expires_at;
-          this.data.branch_id = r.branch_id;
-          this.data.app_role = r.app_role;
-          await this.save(this.data);
-        } else if (r && (r.error === 'bad_token' || r.error === 'inactive')) {
-          await this.clear();          /* الجلسة اتلغت من السيرفر: محتاج دخول تاني */
-        }
+        if (r && r.ok) { this.data.expires_at = r.expires_at; this.data.branch_id = r.branch_id; this.data.app_role = r.app_role; }
+        else if (r && (r.error === 'bad_token' || r.error === 'inactive')) this.data = null;
         return r;
       } catch (e) { return { ok: false, error: 'offline', message: e.message }; }
       finally { this._renewing = null; }
@@ -75,11 +65,29 @@ const CloudSession = {
     return this._renewing;
   },
 
-  /* بيتنادى قبل أي مزامنة: يجدد لو قربت تخلص */
   async ensure() {
     if (!this.token()) return { ok: false, error: 'no_token' };
     if (this.needsRenew()) return this.renew();
     return { ok: true };
+  },
+
+  /* نهاية الجلسة: مسح فوري من الذاكرة + إلغاء على السيرفر (بأفضل جهد) */
+  endLocal(silent) {
+    const tok = this.token();
+    this.data = null;
+    if (typeof resetSyncClient === 'function') resetSyncClient();
+    if (!tok) return;
+    getSyncConfig().then((cfg) => {
+      if (!cfg || !cfg.url || !cfg.anonKey) return;
+      try {
+        fetch(normalizeSupabaseUrl(cfg.url) + '/rest/v1/rpc/clinic_logout', {
+          method: 'POST', keepalive: true,
+          headers: { 'Content-Type': 'application/json', 'apikey': cfg.anonKey, 'x-clinic-session': tok },
+          body: JSON.stringify({ p_token: tok })
+        }).catch(() => { });
+      } catch (e) { }
+    }).catch(() => { });
+    if (!silent) U.toast('تم إنهاء جلسة السحابة');
   },
 
   /* نافذة صغيرة تطلب الرقم السري من غير ما يتحفظ في أي مكان */
@@ -97,11 +105,9 @@ const CloudSession = {
       ov.addEventListener('click', (e) => { if (e.target === ov || e.target.hasAttribute('data-close')) finish(null); });
       setTimeout(() => inp.focus(), 60);
     });
-  },
-
-  async logout() {
-    try { if (this.token()) await this.rpc('clinic_logout', { p_token: this.token() }); } catch (e) { }
-    await this.clear();
-    if (typeof resetSyncClient === 'function') resetSyncClient();
   }
 };
+
+/* البرنامج اتقفل أو الصفحة اتقفلت: الجلسة تنتهي */
+window.addEventListener('pagehide', () => { if (typeof CloudSession !== 'undefined') CloudSession.endLocal(true); });
+window.addEventListener('beforeunload', () => { if (typeof CloudSession !== 'undefined') CloudSession.endLocal(true); });

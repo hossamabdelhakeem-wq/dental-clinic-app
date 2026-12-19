@@ -137,14 +137,14 @@ async function renderSyncCard(container) {
       if (typeof CloudSession === 'undefined' || !csEl) return;
       await CloudSession.load();
       if (CloudSession.valid()) {
-        const left = Math.max(0, Math.round((CloudSession.expiresAt() - Date.now()) / 86400000));
+        const hrs = Math.max(0, Math.round((CloudSession.expiresAt() - Date.now()) / 3600000));
         csEl.textContent = 'الجهاز داخل باسم ' + (CloudSession.name() || '—') +
-          (CloudSession.isAdmin() ? ' (مدير — كل الفروع)' : '') + ' — الجلسة سارية وهتتجدد لوحدها (باقي ' + left + ' يوم)';
+          (CloudSession.isAdmin() ? ' (مدير — كل الفروع)' : '') + ' — الجلسة سارية لحد ما تقفل البرنامج (باقي ' + hrs + ' ساعة)';
         csEl.style.color = '';
       } else if (CloudSession.token()) {
         csEl.textContent = 'الجلسة محتاجة تجديد — بتحصل لوحدها أول ما النت يرجع.';
       } else {
-        csEl.textContent = 'الجهاز مش داخل على السحابة. المزامنة شغالة بالمفتاح العام دلوقتي، وهتتوقف لما تتقفل قاعدة البيانات — سجّل دخول الجهاز من هنا.';
+        csEl.textContent = 'الجهاز مش داخل على السحابة دلوقتي. المزامنة شغالة بالمفتاح العام، وهتتوقف لما تتقفل قاعدة البيانات — سجّل دخول الجهاز من هنا، أو اقفل البرنامج وافتحه ودخل بالرقم السري.';
         csEl.style.color = '#b3261e';
       }
     };
@@ -168,7 +168,7 @@ async function renderSyncCard(container) {
     container.querySelector('#cloud-logout-btn').addEventListener('click', async () => {
       if (typeof CloudSession === 'undefined') return;
       if (!(await U.confirm('خروج الجهاز من السحابة؟ المزامنة هتتوقف لحد ما تدخل تاني.'))) return;
-      await CloudSession.logout();
+      CloudSession.endLocal(true);
       U.toast('تم الخروج من السحابة');
       paintSession();
     });

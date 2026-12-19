@@ -308,6 +308,8 @@ function applyUserUI() {
 }
 async function lockApp() {
   if (!AUTH.required) return;
+  /* القفل بعد ١٠ دقايق سكون = نهاية جلسة السحابة كمان */
+  if (typeof CloudSession !== 'undefined') CloudSession.endLocal(true);
   AUTH.user = null; U.closeModals();
   await showLoginScreen();
   applyUserUI(); route();
