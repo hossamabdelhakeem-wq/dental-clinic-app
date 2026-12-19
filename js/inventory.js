@@ -20,6 +20,32 @@ function numToken(text) {
 }
 const r2n = (x) => Math.round((Number(x) || 0) * 100) / 100;
 
+/* ---------- تاريخ الفاتورة ----------
+   الفواتير المصرية بتتكتب يوم/شهر/سنة (DD/MM/YYYY)، والموديل السحابي ساعات بيقراها
+   شهر/يوم. القاعدة هنا: لو رقم من الاتنين عدّى 12 يبقى هو اليوم؛ ولو الاتنين ≤ 12
+   نفترض إن الأول هو اليوم (العُرف المصري) وبنرجّع النص المطبوع عشان يبان في الشاشة. */
+function invParseDate(text) {
+  const s = toLatin(String(text || ''));
+  let m = s.match(/(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/);
+  let y, mo, dy, printed, assumed = false;
+  if (m) { y = +m[1]; mo = +m[2]; dy = +m[3]; printed = m[0]; }
+  else if ((m = s.match(/(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/))) {
+    const a = +m[1], b = +m[2]; y = +m[3]; if (y < 100) y += 2000;
+    printed = m[0];
+    if (a > 12 && b <= 12) { dy = a; mo = b; }
+    else if (b > 12 && a <= 12) { dy = b; mo = a; }
+    else { dy = a; mo = b; assumed = true; }
+  } else return null;
+  if (!(mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31 && y >= 2000 && y <= 2100)) return null;
+  const chk = new Date(y, mo - 1, dy);   /* 31/02 مثلاً مش تاريخ حقيقي */
+  if (chk.getFullYear() !== y || chk.getMonth() !== mo - 1 || chk.getDate() !== dy) return null;
+  return {
+    iso: y + '-' + String(mo).padStart(2, '0') + '-' + String(dy).padStart(2, '0'),
+    printed: printed,
+    assumedDayFirst: assumed
+  };
+}
+
 /* ---------- محلل الفاتورة (من Tokens بمواقعها) ---------- */
 const HDR = {
   name: ['الصنف', 'صنف', 'البيان', 'بيان', 'الوصف', 'وصف', 'المنتج', 'منتج', 'اسم', 'الاسم', 'item', 'items', 'description', 'product', 'name', 'particulars', 'details'].map(nk),
@@ -115,13 +141,8 @@ function parseInvoice(tokens) {
   const metaText = rawLines.slice(0, 16).map(toLatin);
   for (const ln of metaText) {
     if (!out.date) {
-      let m = ln.match(/(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/);
-      if (m) out.date = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
-      else if ((m = ln.match(/(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/))) {
-        let a = +m[1], b = +m[2], y = +m[3]; if (y < 100) y += 2000;
-        const day = b > 12 ? b : a, mon = b > 12 ? a : b;
-        if (mon >= 1 && mon <= 12 && day >= 1 && day <= 31) out.date = `${y}-${String(mon).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      }
+      const dt = invParseDate(ln);
+      if (dt) { out.date = dt.iso; out.datePrinted = dt.printed; out.dateAssumedDayFirst = dt.assumedDayFirst; }
     }
     if (!out.invoiceNo) {
       const m = ln.match(/(?:فاتورة|فاتوره|invoice|inv|bill)\s*(?:رقم|no\.?|#|number)?\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9\-\/]*)/i) || ln.match(/(?:رقم|no\.?|#)\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9\-\/]{1,})/i);
@@ -1939,7 +1960,7 @@ async function openInvoiceReview(ex, fileInfo) {
     <form id="rv-form" class="form-grid">
       <label>المورد <span class="text-bad">*</span><input name="supplier" class="input" list="rv-suppliers" value="${U.esc(supplier0)}" placeholder="اكتب اسم المورد"></label>
       <label>رقم الفاتورة<input name="invoiceNo" class="input" value="${U.esc(ex.invoiceNo || '')}"></label>
-      <label>تاريخ الفاتورة<input type="date" name="date" class="input" value="${ex.date || U.todayISO()}"></label>
+      <label>تاريخ الفاتورة<input type="date" name="date" class="input" value="${ex.date || U.todayISO()}">${ex.datePrinted ? `<span class="muted-sm">مكتوب في الورقة: ${U.esc(ex.datePrinted)}${ex.dateAssumedDayFirst ? ' — اتقرا يوم/شهر (زي العُرف المصري)' : ''}</span>` : ''}</label>
       <label>الخصم<input type="number" name="discount" id="rv-discount" class="input" min="0" step="any" value="${ex.discount != null ? ex.discount : 0}"></label>
       <label>الضريبة<input type="number" name="tax" id="rv-tax" class="input" min="0" step="any" value="${ex.tax != null ? ex.tax : 0}"></label>
       ${isManual ? '' : `<label>إجمالي الفاتورة (من الورقة) <span class="text-bad">*</span><input type="number" name="paperTotal" id="rv-paper-total" class="input" min="0" step="any" value="${paperTotal0 != null ? paperTotal0 : ''}" placeholder="اكتب الإجمالي اللي في الفاتورة"></label>`}

@@ -117,18 +117,25 @@ async function visionExtractInvoice(file, onProgress) {
   })).filter(it => it.name);
   if (!items.length) throw new Error('vision: no_items');
   const total = d.printedTotal == null ? null : Number(d.printedTotal);
+  /* التاريخ: بنقرا النص المطبوع (dateText) يوم/شهر/سنة زي العُرف المصري،
+     والـ ISO اللي راجع من الموديل يبقى احتياطي بس — الموديل بيقلب اليوم والشهر. */
+  const dt = (typeof invParseDate === 'function')
+    ? (invParseDate(d.dateText) || invParseDate(d.date))
+    : null;
   const summary = [
     'قراءة الموديل السحابي' + (body.model ? ' (' + body.model + ')' : ''),
     d.supplier ? 'المورد: ' + d.supplier : '',
     d.invoiceNo ? 'رقم الفاتورة: ' + d.invoiceNo : '',
-    d.date ? 'التاريخ: ' + d.date : '',
+    dt ? 'التاريخ: ' + dt.iso + (dt.printed && dt.printed !== dt.iso ? ' (مطبوع: ' + dt.printed + ')' : '') : '',
     total != null ? 'الإجمالي المطبوع: ' + total : '',
     d.notes ? 'ملاحظات: ' + d.notes : ''
   ].filter(Boolean).join(' — ');
   return {
     supplier: d.supplier || '',
     invoiceNo: d.invoiceNo || '',
-    date: d.date || '',
+    date: dt ? dt.iso : (d.date || ''),
+    datePrinted: dt ? dt.printed : '',
+    dateAssumedDayFirst: dt ? dt.assumedDayFirst : false,
     total: total,
     printedTotal: total,
     items: items,
