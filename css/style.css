@@ -775,7 +775,7 @@ body.ai-open .modal-overlay { padding-left: 424px; }
 /* =========================================================
    متابعة العلاج — حالات مفتوحة ورسالة لكل مريض
    ========================================================= */
-.fu-list { display: flex; flex-direction: column; gap: 10px; }
+.fu-list { display: flex; flex-direction: column; gap: 10px; padding-bottom: 64px; }
 .fu-card { background: #fff; border: 1px solid var(--border); border-right: 3px solid var(--accent); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); }
 .fu-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .fu-name { font-weight: 700; font-size: 15px; color: var(--navy); }
