@@ -34,6 +34,29 @@ const Assistant = {
   messages: [],
   els: {},
 
+  /* ===================== الصلاحيات =====================
+     كل إجابة فيها أرقام مالية مربوطة بصلاحية الشاشة اللي بتعرض
+     نفس الأرقام (مديونيات ← المديونيات، دخل الأطباء ← حسابات
+     الأطباء، تقفيل الشهر ← التقارير، وهكذا).
+     لو الموظف مش معاه الصلاحية، المساعد بيقول مش متاحة بدل
+     ما يجاوب. الشرح والقواعد (إزاي البرنامج شغال) متاح للكل. */
+  can(perm) {
+    return (typeof canDo === 'function') ? canDo(perm) : true;
+  },
+  canAny(perms) {
+    if (!perms || !perms.length) return true;
+    return perms.some(p => this.can(p));
+  },
+  permLabel(perms) {
+    return (perms || []).map(p => (typeof PERM_LABEL !== 'undefined' && PERM_LABEL[p]) || p).join(' أو ');
+  },
+  deniedReply(perms) {
+    return {
+      text: 'الأرقام دي مش متاحة لحسابك — محتاجة صلاحية «' + this.permLabel(perms) + '»، نفس صلاحية الشاشة اللي بتعرضها. كلّم د. حسام لو محتاجها.',
+      denied: true
+    };
+  },
+
   /* ===================== التهيئة ===================== */
   async mount() {
     if (this.mounted) return;
@@ -256,32 +279,42 @@ const Assistant = {
   },
 
   async collectFacts() {
-    /* أرقام الفلوس بتظهر بس للي عنده صلاحية المدفوعات — نفس قواعد البرنامج */
-    const canMoney = (typeof canDo === 'function') ? canDo('payments') : true;
+    /* كل معلومة بتتحسب بس لو حساب الموظف معاه صلاحية شاشتها —
+       واللي مش معاه الصلاحية المعلومة أصلاً مش بتتحسب ولا بتتبعت للسحابة */
+    const canDebts = this.can('debts');
+    const canPayments = this.can('payments');
+    const canAppts = this.can('appointments');
+    const facts = {
+      canMoney: this.canAny(['dashboard', 'reports', 'payments', 'debts']),
+      canDebts, canPayments, canAppointments: canAppts
+    };
+    if (!canDebts && !canPayments && !canAppts) return facts;
     const [visits, payments, patients, appts] = await Promise.all([
       DB.all('visits'), DB.all('payments'), DB.all('patients'), DB.all('appointments')
     ]);
+    if (canAppts) {
+      const today = U.todayISO();
+      facts.todayAppointments = appts.filter(a => a.date === today && a.status !== 'ملغي').length;
+    }
     const live = visits.filter(v => !v.isDeleted);
-    const visitById = new Map(visits.map(v => [Number(v.id), v]));
-    const unlinked = payments.filter(p => {
-      if (p.visitId == null) return true;
-      const v = visitById.get(Number(p.visitId));
-      return !v || !String(v.doctorName || '').trim();
-    });
-    const debtors = patients.filter(p => !p.isDeleted).map(p => {
-      const charged = live.filter(v => Number(v.patientId) === Number(p.id)).reduce((s, v) => s + Number(v.total || 0), 0);
-      const paid = payments.filter(x => Number(x.patientId) === Number(p.id)).reduce((s, x) => s + Number(x.amount || 0), 0);
-      return { id: p.id, name: p.fullName, remaining: Math.max(0, Math.round((charged - paid) * 100) / 100) };
-    }).filter(x => x.remaining > 0.5).sort((a, b) => b.remaining - a.remaining);
-    const today = U.todayISO();
-    const todayAppts = appts.filter(a => a.date === today && a.status !== 'ملغي');
-    if (!canMoney) return { canMoney: false };
-    return {
-      canMoney: true,
-      unlinkedPayments: { count: unlinked.length, total: Math.round(unlinked.reduce((s, p) => s + Number(p.amount || 0), 0) * 100) / 100 },
-      debtors: { count: debtors.length, total: Math.round(debtors.reduce((s, d) => s + d.remaining, 0) * 100) / 100, top: debtors.slice(0, 3) },
-      todayAppointments: todayAppts.length
-    };
+    if (canPayments) {
+      const visitById = new Map(visits.map(v => [Number(v.id), v]));
+      const unlinked = payments.filter(p => {
+        if (p.visitId == null) return true;
+        const v = visitById.get(Number(p.visitId));
+        return !v || !String(v.doctorName || '').trim();
+      });
+      facts.unlinkedPayments = { count: unlinked.length, total: Math.round(unlinked.reduce((s, p) => s + Number(p.amount || 0), 0) * 100) / 100 };
+    }
+    if (canDebts) {
+      const debtors = patients.filter(p => !p.isDeleted).map(p => {
+        const charged = live.filter(v => Number(v.patientId) === Number(p.id)).reduce((s, v) => s + Number(v.total || 0), 0);
+        const paid = payments.filter(x => Number(x.patientId) === Number(p.id)).reduce((s, x) => s + Number(x.amount || 0), 0);
+        return { id: p.id, name: p.fullName, remaining: Math.max(0, Math.round((charged - paid) * 100) / 100) };
+      }).filter(x => x.remaining > 0.5).sort((a, b) => b.remaining - a.remaining);
+      facts.debtors = { count: debtors.length, total: Math.round(debtors.reduce((s, d) => s + d.remaining, 0) * 100) / 100, top: debtors.slice(0, 3) };
+    }
+    return facts;
   },
 
   screenLabel() {
@@ -384,17 +417,18 @@ const Assistant = {
 
   /* ===================== مطابقة السؤال ===================== */
   /* أسئلة الأرقام: كل واحدة ليها دالة في assistant-stats.js */
+  /* perm: صلاحية الشاشة اللي بتعرض نفس الأرقام (أي واحدة منها تكفي) */
   statIntents: [
-    { id: 'revenue', kw: ['دخل الشهر', 'الايراد', 'الإيراد', 'ايراد', 'إيراد', 'دخلنا كام', 'كسبنا كام', 'مبيعات', 'الشهر ده عن', 'مقارنة بالشهر'], run: () => AssistantStats.revenueCompare() },
-    { id: 'trend', kw: ['اتجاه', 'اخر 6 شهور', 'آخر 6 شهور', 'آخر ست شهور', 'تطور', 'الاشهر اللي فاتت'], run: () => AssistantStats.trend() },
-    { id: 'debts', kw: ['اكبر مديونيات', 'أكبر مديونيات', 'اكتر مديونية', 'مين عليه', 'المديونيات', 'المديونيه', 'عليهم فلوس'], run: () => AssistantStats.topDebts() },
-    { id: 'services', kw: ['اكتر خدمة', 'أكثر خدمة', 'اعلي خدمة', 'أعلى خدمة', 'الخدمات', 'خدمة بتجيب', 'ايه اللي بيجيب'], run: () => AssistantStats.topServices() },
-    { id: 'busy', kw: ['زحمة', 'زحمه', 'مشغول', 'اكتر يوم', 'أكثر يوم', 'الشفيت', 'ايام الشغل', 'أيام الشغل'], run: () => AssistantStats.busy() },
-    { id: 'doctors', kw: ['دخل الاطباء', 'دخل الأطباء', 'حسابات الاطباء', 'حسابات الأطباء', 'مستحقات الاطباء', 'لسه له', 'نسبة الدكتور'], run: () => AssistantStats.doctorIncome() },
-    { id: 'anomalies', kw: ['غريب', 'غريبة', 'شاذ', 'حاجة غلط', 'حاجات غريبة', 'مش طبيعي', 'محتاج انتباه', 'راجع ايه', 'في حاجة غلط'], run: () => AssistantStats.anomalies() },
-    { id: 'lapsed', kw: ['مارجعوش', 'مش بيرجعوا', 'غابوا', 'فترة طويلة', '6 شهور', 'ست شهور', 'ما جوش'], run: () => AssistantStats.lapsed() },
-    { id: 'labshare', kw: ['نسبة المعمل', 'المعمل نسبة', 'تكلفة المعمل', 'المعمل من الايراد', 'المعمل', 'المختبر'], run: () => AssistantStats.labShare() },
-    { id: 'summary', kw: ['ملخص الشهر', 'ملخص', 'الوضع المالي', 'الشهر عامل ايه', 'الشهر عامل إيه', 'نظرة عامة'], run: () => AssistantStats.monthSummary() }
+    { id: 'revenue', perm: ['dashboard', 'reports'], kw: ['دخل الشهر', 'الايراد', 'الإيراد', 'ايراد', 'إيراد', 'دخلنا كام', 'كسبنا كام', 'مبيعات', 'الشهر ده عن', 'مقارنة بالشهر'], run: () => AssistantStats.revenueCompare() },
+    { id: 'trend', perm: ['dashboard', 'reports'], kw: ['اتجاه', 'اخر 6 شهور', 'آخر 6 شهور', 'آخر ست شهور', 'تطور', 'الاشهر اللي فاتت'], run: () => AssistantStats.trend() },
+    { id: 'debts', perm: ['debts'], kw: ['اكبر مديونيات', 'أكبر مديونيات', 'اكتر مديونية', 'مين عليه', 'المديونيات', 'المديونيه', 'عليهم فلوس'], run: () => AssistantStats.topDebts() },
+    { id: 'services', perm: ['reports'], kw: ['اكتر خدمة', 'أكثر خدمة', 'اعلي خدمة', 'أعلى خدمة', 'الخدمات', 'خدمة بتجيب', 'ايه اللي بيجيب'], run: () => AssistantStats.topServices() },
+    { id: 'busy', perm: ['visits'], kw: ['زحمة', 'زحمه', 'مشغول', 'اكتر يوم', 'أكثر يوم', 'الشفيت', 'ايام الشغل', 'أيام الشغل'], run: () => AssistantStats.busy() },
+    { id: 'doctors', perm: ['doctors'], kw: ['دخل الاطباء', 'دخل الأطباء', 'حسابات الاطباء', 'حسابات الأطباء', 'مستحقات الاطباء', 'لسه له', 'نسبة الدكتور'], run: () => AssistantStats.doctorIncome() },
+    { id: 'anomalies', perm: ['reports'], kw: ['غريب', 'غريبة', 'شاذ', 'حاجة غلط', 'حاجات غريبة', 'مش طبيعي', 'محتاج انتباه', 'راجع ايه', 'في حاجة غلط'], run: () => AssistantStats.anomalies() },
+    { id: 'lapsed', perm: ['patients'], kw: ['مارجعوش', 'مش بيرجعوا', 'غابوا', 'فترة طويلة', '6 شهور', 'ست شهور', 'ما جوش'], run: () => AssistantStats.lapsed() },
+    { id: 'labshare', perm: ['reports'], kw: ['نسبة المعمل', 'المعمل نسبة', 'تكلفة المعمل', 'المعمل من الايراد', 'المعمل', 'المختبر'], run: () => AssistantStats.labShare() },
+    { id: 'summary', perm: ['reports'], kw: ['ملخص الشهر', 'ملخص', 'الوضع المالي', 'الشهر عامل ايه', 'الشهر عامل إيه', 'نظرة عامة'], run: () => AssistantStats.monthSummary() }
   ],
 
   /* كلمات بتفضّل موضوع معين لما تكون موجودة في السؤال */
@@ -501,20 +535,29 @@ const Assistant = {
     const err = this.matchError(q);
     if (err) return { text: err.body };
 
-    /* 2) سؤال أرقام: بنحسب من السجلات نفسها */
+    /* 2) سؤال «إزاي»: الشرح والقواعد الأول — متاح للكل، من غير أرقام */
+    if (this.isHowToQ(q)) {
+      const how = this.helpAnswer(q);
+      if (how) return how;
+    }
+
+    /* 3) المريض عليه كام — قبل الأرقام العامة، لأنه عن المريض اللي في النموذج */
+    if (this.isBalanceQ(q)) return this.answerBalance(ctx);
+
+    /* 4) سؤال أرقام: بنحسب من السجلات نفسها — بس للي معاه صلاحية الشاشة */
     const stat = this.matchStat(q);
     if (stat) {
-      if (ctx.facts && ctx.facts.canMoney === false) {
-        return { text: 'أرقام الفلوس والحسابات محتاجة صلاحية المدفوعات. كلّم د. حسام لو محتاجها.' };
+      if (!this.canAny(stat.perm)) {
+        /* سؤال شرح (إزاي/ليه/يعني إيه) بياخد الشرح — الأرقام بس هي المقفولة.
+           سؤال أرقام بياخد «مش متاحة» من غير أي رقم. */
+        const help = this.isHowToQ(q) ? this.helpAnswer(q) : null;
+        return help || this.deniedReply(stat.perm);
       }
       try { return await stat.run(); }
       catch (e) { return { text: 'حصلت مشكلة وأنا بحسب الأرقام دي، فمش هديك رقم مش متأكد منه. جرّب تاني أو افتح الشاشة اللي بتخصها.' }; }
     }
 
-    /* 3) المريض عليه كام */
-    if (q.includes('عليه كام') || q.includes('مديون') || q.includes('رصيده')) return this.answerBalance(ctx);
-
-    /* 4) «ناقص إيه» في النموذج المفتوح */
+    /* 5) «ناقص إيه» في النموذج المفتوح */
     if (q.includes('ناقص') || q.includes('الحفظ') || q.includes('مقفول')) {
       const g = ctx.gate;
       if (g && g.missing.length) {
@@ -529,21 +572,21 @@ const Assistant = {
       return { text: 'مفيش ناقص في النموذج اللي قدامك — الحفظ مفتوح. لو الشاشة مش فيها نموذج، افتح «+ تسجيل زيارة» أو «+ تسجيل دفعة» وهقولك ناقص إيه.' };
     }
 
-    /* 5) قاعدة أو «إزاي أعمل…» من قاعدة المعرفة */
+    /* 6) قاعدة أو «إزاي أعمل…» من قاعدة المعرفة */
     const topic = this.matchTopic(q);
     if (topic) return { text: topic.body };
 
-    /* 6) سؤال عن شاشة: نشرحها كلها */
+    /* 7) سؤال عن شاشة: نشرحها كلها */
     const screenKey = this.matchScreen(q);
     if (screenKey) {
       const ans = this.screenAnswer(screenKey);
       if (ans) return ans;
     }
 
-    /* 7) اقتراح خدمة وسعر */
+    /* 8) اقتراح خدمة وسعر */
     if (q.includes('اقترح') || q.includes('سعر ايه') || q.includes('اكتب سعر')) return this.suggestService(ctx);
 
-    /* 8) مش متأكد: نقول بصراحة، ونقترح اللي بنعرفه */
+    /* 9) مش متأكد: نقول بصراحة، ونقترح اللي بنعرفه */
     if (ctx.gate && ctx.gate.missing.length) {
       const g = ctx.gate;
       return {
@@ -555,17 +598,42 @@ const Assistant = {
       };
     }
     return {
-      text: 'مش متأكد من الإجابة دي، ومش هخمّن. اللي أعرفه كويس: خطوات الإدخال وقواعد الحفظ، رسائل البرنامج اللي بتوقفك، المصروفات والديون والمعمل، حسابات الأطباء ودورة الحسابات، المخزون وفواتير الموردين، الصلاحيات والنسخ الاحتياطي والمزامنة، وأرقام الشهر (الإيراد، المديونيات، الخدمات، الشيفتات، المعمل). جرّب تسألني عن واحدة منهم، أو اسأل د. حسام.'
+      text: 'مش متأكد من الإجابة دي، ومش هخمّن. اللي أعرفه كويس لحسابك: ' + this.knownTopics().join('، ') + '. جرّب تسألني عن واحدة منهم، أو اسأل د. حسام.'
     };
   },
 
+  /* سؤال «إزاي / خطوات» مش سؤال رقم؟ */
+  isHowToQ(q) {
+    const marks = ['ازاي', 'إزاي', 'ازاى', 'إزاى', 'بتتعمل', 'بتتسجل', 'بيتسجل', 'بتتحسب', 'بيتحسب',
+      'بتتقفل', 'بيتقفل', 'بتتظبط', 'بيتظبط', 'بتشتغل', 'بيشتغل', 'اشرح', 'خطوات', 'بتتحول', 'بيتحول'];
+    return marks.some(m => q.includes(this.normalize(m)));
+  },
+
+  /* سؤال رصيد مريض بعينه — مش سؤال «مين عليه فلوس» (ده شاشة المديونيات) */
+  isBalanceQ(q) {
+    const marks = ['عليه كام', 'رصيده', 'عليه فلوس', 'عليه متبقي', 'عليه ايه', 'مديونيته'];
+    return marks.some(m => q.includes(this.normalize(m)));
+  },
+
+  /* المريض المختار في النموذج المفتوح (0 لو مفيش) */
+  gatePatientId() {
+    const g = this.activeGate();
+    if (!g) return 0;
+    const sel = g.overlay.querySelector('#visit-patient-select');
+    return Number(sel ? sel.value : 0) || 0;
+  },
+
   async answerBalance(ctx) {
-    if (ctx.facts && ctx.facts.canMoney === false) return { text: 'أرقام الحسابات والمديونيات محتاجة صلاحية المدفوعات. كلّم د. حسام لو محتاجها.' };
-    const g = ctx.gate;
-    if (g && g.patient) {
-      const bal = await caseBalance(await this.patientIdFromGate());
-      return { text: `${g.patient.name} (${g.patient.fileNumber}): قيمة الحالات ${U.money(bal.charged)} — مدفوع ${U.money(bal.paid)} — المتبقي ${U.money(bal.remaining)}.` };
+    const pid = this.gatePatientId();
+    const g = this.activeGate();
+    if (g && pid && ctx.gate && ctx.gate.patient) {
+      /* رصيد المريض اللي في النموذج المفتوح ظاهر أصلاً في نفس النموذج */
+      if (!this.canAny(['visits', 'payments', 'debts'])) return this.deniedReply(['visits', 'payments', 'debts']);
+      const bal = await caseBalance(pid);
+      return { text: `${ctx.gate.patient.name} (${ctx.gate.patient.fileNumber}): قيمة الحالات ${U.money(bal.charged)} — مدفوع ${U.money(bal.paid)} — المتبقي ${U.money(bal.remaining)}.` };
     }
+    /* قائمة المديونيات = شاشة المديونيات */
+    if (!this.can('debts')) return this.deniedReply(['debts']);
     const top = (ctx.facts.debtors && ctx.facts.debtors.top) || [];
     if (!top.length) return { text: 'مفيش مرضى عليهم متبقي دلوقتي.' };
     const lines = top.map((d) => `• ${d.name}: ${U.money(d.remaining)}`).join('\n');
@@ -581,6 +649,7 @@ const Assistant = {
 
   /* اقتراح الخدمة والسعر: من تاريخ المريض نفسه، مش سعر افتراضي */
   async suggestService(ctx) {
+    if (!this.can('visits')) return this.deniedReply(['visits']);
     const pid = await this.patientIdFromGate();
     if (!pid) {
       return { text: 'اختار المريض الأول في النموذج، وبعدها أقولك آخر الخدمات اللي اتحسبت عليه وبكام — عشان تختار بسرعة. السعر بيتكتب بإيدك زي ما هو.' };
@@ -617,6 +686,49 @@ const Assistant = {
     await this.ask(v);
   },
 
+  /* سؤال بيخص أرقام مش متاحة للحساب ده؟ بنرجّع الشرح لو السؤال شرح، وإلا المنع */
+  permissionReply(question) {
+    const q = this.normalize(question);
+    if (!q) return null;
+    if (this.isBalanceQ(q)) {
+      const need = this.gatePatientId() ? ['visits', 'payments', 'debts'] : ['debts'];
+      if (!this.canAny(need)) return this.deniedReply(need);
+      return null;
+    }
+    const stat = this.matchStat(q);
+    if (stat && !this.canAny(stat.perm)) {
+      const help = this.isHowToQ(q) ? this.helpAnswer(q) : null;
+      return help || this.deniedReply(stat.perm);
+    }
+    return null;
+  },
+
+  /* الشرح والقواعد (إزاي البرنامج شغال) متاح للكل — من غير أرقام */
+  helpAnswer(q) {
+    const topic = this.matchTopic(q);
+    if (topic) return { text: topic.body };
+    const screenKey = this.matchScreen(q);
+    if (screenKey) {
+      const ans = this.screenAnswer(screenKey);
+      if (ans) return ans;
+    }
+    return null;
+  },
+
+  /* المواضيع اللي المساعد يقدر يتكلم فيها مع الحساب ده */
+  knownTopics() {
+    const t = ['خطوات الإدخال وقواعد الحفظ', 'رسائل البرنامج اللي بتوقفك', 'الصلاحيات والنسخ الاحتياطي والمزامنة'];
+    if (this.can('patients')) t.push('ملفات المرضى والعائلة');
+    if (this.can('appointments')) t.push('المواعيد');
+    if (this.can('visits')) t.push('الزيارات والشيفتات');
+    if (this.can('expenses')) t.push('المصروفات');
+    if (this.can('debts')) t.push('الديون');
+    if (this.can('inventory')) t.push('المخزون وفواتير الموردين');
+    if (this.can('doctors')) t.push('حسابات الأطباء');
+    if (this.canAny(['dashboard', 'reports'])) t.push('أرقام الشهر (الإيراد، الخدمات، المعمل)');
+    return t;
+  },
+
   async ask(question) {
     if (this.busy) return;
     this.busy = true;
@@ -625,7 +737,12 @@ const Assistant = {
     const ctx = await this.readContext();
     let reply = null;
     let viaCloud = false;
-    if (this.cfg.mode === 'cloud' && this.cfg.endpoint) {
+    /* سؤال أرقام مش مسموح لحساب الموظف: بنرد محليًا بالمنع (أو بالشرح)
+       ومبنبعتوش للسحابة أصلاً، عشان الرد ما يجيش من مكان تاني */
+    const localOnly = this.permissionReply(question);
+    if (localOnly) {
+      reply = localOnly;
+    } else if (this.cfg.mode === 'cloud' && this.cfg.endpoint) {
       try {
         reply = { text: await this.askCloud(question, ctx) };
         viaCloud = true;
@@ -682,7 +799,7 @@ const Assistant = {
   chips() {
     const g = this.activeGate();
     if (g && g.missing.length) {
-      return ['ناقص إيه؟', 'الخطوة الجاية', 'اقترح خدمة وسعر', 'المريض عليه كام؟'];
+      return this.allowedChips(['ناقص إيه؟', 'الخطوة الجاية', 'اقترح خدمة وسعر', 'المريض عليه كام؟']);
     }
     const byRoute = {
       visits: ['ناقص إيه؟', 'إزاي أسجل متابعة؟', 'اقترح خدمة وسعر'],
@@ -700,7 +817,22 @@ const Assistant = {
       debts: ['أكبر المديونيات', 'إزاي أعفي مريض؟'],
       dashboard: ['الدخل الشهر ده', 'أكبر المديونيات', 'حاجات غريبة في الأرقام']
     };
-    return byRoute[(APP_STATE.route || '')] || ['الدخل الشهر ده', 'أكبر المديونيات', 'حسابات الأطباء الشهر ده', 'ناقص إيه؟'];
+    return this.allowedChips(byRoute[(APP_STATE.route || '')] || ['الدخل الشهر ده', 'أكبر المديونيات', 'حسابات الأطباء الشهر ده', 'ناقص إيه؟']);
+  },
+
+  /* مقترح سؤال أرقام مش متاح للحساب ما يظهرش */
+  allowedChips(list) {
+    return list.filter((c) => {
+      const q = this.normalize(c);
+      const stat = this.matchStat(q);
+      if (stat && !this.canAny(stat.perm)) return false;
+      if (this.isBalanceQ(q)) {
+        const need = this.gatePatientId() ? ['visits', 'payments', 'debts'] : ['debts'];
+        if (!this.canAny(need)) return false;
+      }
+      if ((q.includes('اقترح') || q.includes('سعر')) && !this.can('visits')) return false;
+      return true;
+    });
   },
 
   render(scrollMode) {
