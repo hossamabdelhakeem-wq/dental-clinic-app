@@ -848,3 +848,5 @@ body.ai-open .modal-overlay { padding-left: 424px; }
   #branch-gate.gate-enter .gate-sub,
   #branch-gate.gate-enter .gate-list { animation: none !important; }
 }
+/* وأثناء شاشة اختيار الفرع: مفيش مساعد ولا أي حاجة فوق الشاشة */
+body.gate-open .ai-fab, body.gate-open .ai-panel { display: none !important; }
