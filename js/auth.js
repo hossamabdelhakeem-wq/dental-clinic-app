@@ -250,7 +250,7 @@ function showLoginScreen() {
       if (chgBranch) chgBranch.addEventListener('click', async () => {
         if (typeof BRANCH === 'undefined') return;
         const picked = await BRANCH.openChooser(BRANCH.current);
-        await BRANCH.setCurrent(picked, { silent: true });
+        await BRANCH.setCurrent(picked, { silent: true, force: true });
         selected = loginPool().length === 1 ? loginPool()[0] : null;
         pin = ''; mode = 'pin'; paint();
       });

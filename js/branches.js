@@ -95,8 +95,9 @@ const BRANCH = {
   },
 
   async setCurrent(id, opts = {}) {
-    /* الموظف المقيّد بفرع مينفعش يحوّل خالص — لا لفرع تاني ولا للعرض المجمّع */
-    if (!this.canSeeAll()) return;
+    /* الموظف المقيّد بفرع مينفعش يحوّل خالص — لا لفرع تاني ولا للعرض المجمّع.
+       opts.force بيستخدمها اختيار الفرع قبل الدخول (لسه مفيش مستخدم أصلًا). */
+    if (!opts.force && !this.canSeeAll()) return;
     if (id !== this.ALL && !this.byId(id)) return;
     this.current = id;
     /* كاش تحليل المساعد لازم يتفضّى، وإلا هيفضل شايل أرقام الفرع اللي قبله */
@@ -167,7 +168,7 @@ const BRANCH = {
     this.gateShown = true;
     const picked = await this.openChooser(last);
     /* نفس مسار السويتشر بالظبط: بيحفظ الاختيار ويرسم من جديد */
-    await this.setCurrent(picked, { silent: true });
+    await this.setCurrent(picked, { silent: true, force: true });
     return picked;
   },
 
