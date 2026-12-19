@@ -850,3 +850,7 @@ body.ai-open .modal-overlay { padding-left: 424px; }
 }
 /* وأثناء شاشة اختيار الفرع: مفيش مساعد ولا أي حاجة فوق الشاشة */
 body.gate-open .ai-fab, body.gate-open .ai-panel { display: none !important; }
+/* اسم الفرع في شاشة الدخول */
+.login-branch-name { font-weight: 700; color: #0F766E; }
+.login-branch-chip { display: inline-block; margin: -4px auto 6px; padding: 3px 12px; border-radius: 999px; background: #EAF3F1; color: #0B5D56; font-size: 12px; font-weight: 600; }
+.login-empty { font-size: 13px; color: var(--muted); margin: 14px 0 4px; }
