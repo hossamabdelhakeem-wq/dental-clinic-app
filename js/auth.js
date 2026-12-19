@@ -255,6 +255,7 @@ async function lockApp() {
   if (!AUTH.required) return;
   AUTH.user = null; U.closeModals();
   await showLoginScreen();
+  if (typeof BRANCH !== 'undefined') { try { await BRANCH.chooseOnOpen(); } catch (e) { console.error(e); } }
   applyUserUI(); route();
 }
 function startIdleWatch() {
@@ -273,8 +274,15 @@ async function onSyncPulled() {
   if (AUTH.required && !AUTH.user && !loginVisible()) {
     U.closeModals();
     await showLoginScreen();
+    if (typeof BRANCH !== 'undefined') { try { await BRANCH.chooseOnOpen(); } catch (e) { console.error(e); } }
     applyUserUI(); route();
-  } else applyUserUI();
+  } else {
+    /* جهاز أول مرة: الفروع بتنزل من السحابة بعد الفتح، فبنعرض الاختيار مرة واحدة أول ما يبقى فيه أكتر من فرع */
+    if (typeof BRANCH !== 'undefined' && !BRANCH.gateShown && BRANCH.needsChoice()) {
+      try { await BRANCH.chooseOnOpen(); } catch (e) { console.error(e); }
+    }
+    applyUserUI();
+  }
 }
 
 /* منع فتح نوافذ الإضافة/التعديل لمن لا يملك الصلاحية (حتى لو جه من زرار داخل شاشة تانية) */

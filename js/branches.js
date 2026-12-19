@@ -12,6 +12,7 @@ const BRANCH = {
   list: [],
   current: DEFAULT_BRANCH_SYNCID,
   ready: false,
+  gateShown: false,
 
   /* ---------- تحميل الفروع ---------- */
   async load() {
@@ -93,7 +94,7 @@ const BRANCH = {
     return row ? row.value : null;
   },
 
-  async setCurrent(id) {
+  async setCurrent(id, opts = {}) {
     /* الموظف المقيّد بفرع مينفعش يحوّل خالص — لا لفرع تاني ولا للعرض المجمّع */
     if (!this.canSeeAll()) return;
     if (id !== this.ALL && !this.byId(id)) return;
@@ -103,7 +104,7 @@ const BRANCH = {
     await DB.put('settings', { key: 'branchView', value: id });
     this.renderSwitcher();
     if (typeof applyUserUI === 'function') applyUserUI();
-    if (typeof route === 'function') route();
+    if (!opts.silent && typeof route === 'function') route();
   },
 
   /* ---------- سويتشر الفرع في الشريط العلوي ---------- */
@@ -126,6 +127,76 @@ const BRANCH = {
     </select>`;
     const sel = el.querySelector('#branch-select');
     if (sel) sel.addEventListener('change', (e) => this.setCurrent(e.target.value));
+  },
+
+  /* ---------- شاشة اختيار الفرع عند الفتح ---------- */
+  /* الفروع الأول، والأسامي بعدين: الشاشة دي بتتعرض قبل أي رسم للتطبيق.
+     مفيش سؤيتشر ولا داتا ظاهرة وراها. الموظف المقيّد بفرع واحد مبيشوفهاش خالص. */
+  needsChoice() {
+    return this.ready && this.list.length >= 2 && this.canSeeAll();
+  },
+
+  async chooseOnOpen() {
+    if (!this.needsChoice()) return this.current;
+    const saved = await DB.get('settings', 'branchView');
+    const last = (saved && saved.value && (saved.value === this.ALL || this.byId(saved.value)))
+      ? saved.value : this.defaultBranch().syncId;
+    const picked = await this.openChooser(last);
+    this.gateShown = true;
+    /* نفس مسار السويتشر بالظبط: بيحفظ الاختيار ويرسم من جديد */
+    await this.setCurrent(picked, { silent: true });
+    return picked;
+  },
+
+  async openChooser(last) {
+    /* عدد المرضى في كل فرع — أرقام بس، مفيش ولا اسم */
+    const counts = {};
+    try {
+      const rows = await DB.rawAll('patients');
+      rows.forEach(p => {
+        if (p.isDeleted) return;
+        const b = p.branchId || DEFAULT_BRANCH_SYNCID;
+        counts[b] = (counts[b] || 0) + 1;
+      });
+    } catch (e) { console.error(e); }
+    return new Promise((resolve) => {
+      const el = document.createElement('div');
+      el.id = 'branch-gate';
+      el.className = 'gate-enter';
+      const cards = this.list.map(b => `
+        <button class="gate-branch" data-id="${U.esc(b.syncId)}">
+          <span class="gate-branch-top">
+            <span class="gate-branch-name">${U.esc(b.name)}</span>
+            ${b.syncId === last ? '<span class="gate-tag">آخر فرع</span>' : ''}
+          </span>
+          <span class="gate-branch-meta">${counts[b.syncId] || 0} مريض · كود الملفات ${U.esc(b.code || 'P')}</span>
+        </button>`).join('');
+      const allCard = `
+        <button class="gate-branch gate-all" data-id="${this.ALL}">
+          <span class="gate-branch-top">
+            <span class="gate-branch-name">كل الفروع مع بعض</span>
+            <span class="gate-tag gate-tag-soft">عرض</span>
+          </span>
+          <span class="gate-branch-meta">أرقام وجداول الفروع كلها — للقراءة بس، مش للتسجيل</span>
+        </button>`;
+      const who = (typeof AUTH !== 'undefined' && AUTH.user) ? 'أهلًا ' + U.esc(AUTH.user.name) + ' — ' : '';
+      el.innerHTML = `<div class="gate-box">
+        <div class="gate-head">
+          <img src="assets/mark-navy.png" class="gate-mark" alt="">
+          <img src="assets/wordmark-navy.png" class="gate-word" alt="">
+        </div>
+        <h2>اختار الفرع</h2>
+        <p class="gate-sub">${who}كل فرع لوحده: أسامي المرضى والزيارات والفلوس بتاعة الفرع اللي تختاره.</p>
+        <div class="gate-list">${cards}${allCard}</div>
+      </div>`;
+      document.body.appendChild(el);
+      el.querySelectorAll('.gate-branch').forEach(btn => btn.addEventListener('click', () => {
+        const id = btn.dataset.id;
+        el.classList.add('gate-exit');
+        setTimeout(() => el.remove(), 230);
+        resolve(id);
+      }));
+    });
   },
 
   /* ---------- بعد رسم أي شاشة ---------- */

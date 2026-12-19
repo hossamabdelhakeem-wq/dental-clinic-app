@@ -32,6 +32,8 @@ async function boot() {
   /* أول رسمة تبقى غامقة زي شاشة الدخول، فمافيش فلاش أبيض قبلها */
   document.body.classList.remove('booting');
   if (AUTH.required) await showLoginScreen();
+  /* الفروع الأول قبل أي أسامي: اختيار الفرع هو اللي بيحدد اللي يظهر بعديه */
+  if (typeof BRANCH !== 'undefined') { try { await BRANCH.chooseOnOpen(); } catch (e) { console.error(e); } }
   applyUserUI();
   startIdleWatch();
   window.addEventListener('hashchange', route);
