@@ -9,7 +9,7 @@ const ROUTES = [
   { key: 'visits', label: 'الزيارات والعلاجات', icon: '🦷' },
   { key: 'prescriptions', label: 'الروشتات', icon: '💊' },
   { key: 'treatmentplans', label: 'خطط العلاج', icon: '🗂️' },
-  { key: 'followups', label: 'متابعة العلاج', icon: '📩', perm: 'visits' },
+  { key: 'followups', label: 'متابعة العلاج', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.9 9.9 0 0 1-4-.8L3 21l1.9-4.4a8.3 8.3 0 0 1-1-3.9 8.4 8.4 0 0 1 8.4-8.4h.7a8.4 8.4 0 0 1 8 8z"/></svg>', perm: 'visits' },
   { key: 'payments', label: 'المدفوعات', icon: '💰' },
   { key: 'debts', label: 'المديونيات', icon: '📋' },
   { key: 'expenses', label: 'المصروفات', icon: '🧾' },
