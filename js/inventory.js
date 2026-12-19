@@ -1960,7 +1960,7 @@ async function openInvoiceReview(ex, fileInfo) {
     <form id="rv-form" class="form-grid">
       <label>المورد <span class="text-bad">*</span><input name="supplier" class="input" list="rv-suppliers" value="${U.esc(supplier0)}" placeholder="اكتب اسم المورد"></label>
       <label>رقم الفاتورة<input name="invoiceNo" class="input" value="${U.esc(ex.invoiceNo || '')}"></label>
-      <label>تاريخ الفاتورة<input type="date" name="date" class="input" value="${ex.date || U.todayISO()}">${ex.datePrinted ? `<span class="muted-sm">مكتوب في الورقة: ${U.esc(ex.datePrinted)}${ex.dateAssumedDayFirst ? ' — اتقرا يوم/شهر (زي العُرف المصري)' : ''}</span>` : ''}</label>
+      <label>تاريخ الفاتورة<input type="date" name="date" class="input" value="${ex.date || U.todayISO()}"><span class="muted-sm" id="rv-date-human"></span>${ex.datePrinted ? `<span class="muted-sm">مكتوب في الورقة: ${U.esc(ex.datePrinted)}${ex.dateAssumedDayFirst ? ' — اتقرا يوم/شهر (زي العُرف المصري)' : ''}</span>` : ''}</label>
       <label>الخصم<input type="number" name="discount" id="rv-discount" class="input" min="0" step="any" value="${ex.discount != null ? ex.discount : 0}"></label>
       <label>الضريبة<input type="number" name="tax" id="rv-tax" class="input" min="0" step="any" value="${ex.tax != null ? ex.tax : 0}"></label>
       ${isManual ? '' : `<label>إجمالي الفاتورة (من الورقة) <span class="text-bad">*</span><input type="number" name="paperTotal" id="rv-paper-total" class="input" min="0" step="any" value="${paperTotal0 != null ? paperTotal0 : ''}" placeholder="اكتب الإجمالي اللي في الفاتورة"></label>`}
@@ -1977,6 +1977,18 @@ async function openInvoiceReview(ex, fileInfo) {
   const discEl = ov.querySelector('#rv-discount'), taxEl = ov.querySelector('#rv-tax');
   const totalEl = ov.querySelector('#rv-paper-total');
   const supplierEl = ov.querySelector('[name="supplier"]');
+  /* خانة التاريخ الأصلية بتتعرض بترتيب المتصفح (شهر/يوم في كروم الإنجليزي)، فبنكتب جنبها
+     التاريخ بالعربي صريح عشان مفيش لبس بين 9 ديسمبر و12 سبتمبر. */
+  const dateEl = ov.querySelector('[name="date"]'), dateHuman = ov.querySelector('#rv-date-human');
+  const fmtDate = () => {
+    const v = dateEl.value;
+    if (!v) { dateHuman.textContent = ''; return; }
+    const p = v.split('-').map(Number);
+    dateHuman.textContent = 'التاريخ المحفوظ: ' + new Date(p[0], p[1] - 1, p[2]).toLocaleDateString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' });
+  };
+  dateEl.addEventListener('input', fmtDate);
+  dateEl.addEventListener('change', fmtDate);
+  fmtDate();
   const saveBtn = ov.querySelector('#rv-save');
   const st = { blocked: true };
   const rowSum = (r) => (Number(r.qty) > 0 && r.unitPrice != null && r.unitPrice !== '') ? r2n(Number(r.qty) * Number(r.unitPrice)) : null;
