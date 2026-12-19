@@ -169,7 +169,7 @@ const BRANCH = {
             <span class="gate-branch-name">${U.esc(b.name)}</span>
             ${b.syncId === last ? '<span class="gate-tag">آخر فرع</span>' : ''}
           </span>
-          <span class="gate-branch-meta">${counts[b.syncId] || 0} مريض · كود الملفات ${U.esc(b.code || 'P')}</span>
+          <span class="gate-branch-meta">المرضى: ${counts[b.syncId] || 0} · كود الملفات ${U.esc(b.code || 'P')}</span>
         </button>`).join('');
       const allCard = `
         <button class="gate-branch gate-all" data-id="${this.ALL}">
@@ -190,8 +190,10 @@ const BRANCH = {
         <div class="gate-list">${cards}${allCard}</div>
       </div>`;
       document.body.appendChild(el);
+      document.body.classList.add('gate-open');
       el.querySelectorAll('.gate-branch').forEach(btn => btn.addEventListener('click', () => {
         const id = btn.dataset.id;
+        document.body.classList.remove('gate-open');
         el.classList.add('gate-exit');
         setTimeout(() => el.remove(), 230);
         resolve(id);
