@@ -28,12 +28,14 @@ async function boot() {
   APP_STATE.currency = info.value.currency || 'ج.م';
   document.getElementById('clinic-name-title').textContent = info.value.name;
   await loadAuthUsers();
-  await BRANCH.applyForUser(AUTH.user);
+  if (typeof BRANCH !== 'undefined') { try { await BRANCH.load(); } catch (e) { console.error(e); } }
   /* أول رسمة تبقى غامقة زي شاشة الدخول، فمافيش فلاش أبيض قبلها */
   document.body.classList.remove('booting');
-  if (AUTH.required) await showLoginScreen();
-  /* الفروع الأول قبل أي أسامي: اختيار الفرع هو اللي بيحدد اللي يظهر بعديه */
+  /* الفروع الأول، وبعدين الدخول على الفرع اللي اتختار: أسماء موظفين الفرع ده بس */
   if (typeof BRANCH !== 'undefined') { try { await BRANCH.chooseOnOpen(); } catch (e) { console.error(e); } }
+  if (AUTH.required) await showLoginScreen();
+  /* بعد الدخول: الموظف على فرعه، والمدير بيكمّل على الفرع اللي اختاره */
+  if (typeof BRANCH !== 'undefined') { try { await BRANCH.applyForUser(AUTH.user); } catch (e) { console.error(e); } }
   applyUserUI();
   startIdleWatch();
   window.addEventListener('hashchange', route);

@@ -109,11 +109,25 @@ async function checkRecoveryCode(code) {
 /* ---------- شاشة الدخول ---------- */
 function loginVisible() { const el = document.getElementById('login-screen'); return !!el && el.style.display !== 'none'; }
 
+/* مين بيظهر في شاشة الدخول: المدير اللي بيشوف كل الفروع + موظفين الفرع المختار بس.
+   مفيش حد بيشوف موظفين فرع تاني. */
+function loginPool() {
+  if (typeof BRANCH === 'undefined' || !BRANCH.ready) return AUTH.users.slice();
+  const cur = BRANCH.current;
+  if (!cur) return AUTH.users.slice();
+  if (cur === BRANCH.ALL) return AUTH.users.filter(u => u.isAdmin && u.allBranches !== false);
+  return AUTH.users.filter(u => (u.isAdmin && u.allBranches !== false) || u.branchId === cur);
+}
+function loginBranchName() {
+  if (typeof BRANCH === 'undefined' || !BRANCH.ready) return '';
+  return BRANCH.current === BRANCH.ALL ? 'كل الفروع' : BRANCH.nameOf(BRANCH.current);
+}
+
 function showLoginScreen() {
   return new Promise((resolve) => {
     const el = document.getElementById('login-screen');
     el.style.display = 'flex';
-    let selected = AUTH.users.length === 1 ? AUTH.users[0] : null;
+    let selected = loginPool().length === 1 ? loginPool()[0] : null;
     let pin = '';
     let mode = 'pin';
     let painted = false;      /* الدخلة بتتعمل مرة واحدة بس لكل فتحة شاشة */
@@ -131,6 +145,8 @@ function showLoginScreen() {
 
     async function finish(user) {
       AUTH.user = user; AUTH.fails = 0;
+      /* بنفتكر آخر حساب دخل على الجهاز — لو موظف على فرع واحد، مش محتاج شاشة الفروع كل مرة */
+      try { await DB.put('settings', { key: 'lastLoginUser', value: user.syncId }); } catch (e) { console.error(e); }
       /* الفرع بيتحدد من الحساب: الموظف على فرعه، والمدير بيكمّل على آخر فرع كان واقف عليه */
       if (typeof BRANCH !== 'undefined') { try { await BRANCH.applyForUser(user); } catch (e) { console.error(e); } }
       document.removeEventListener('keydown', onKey);
@@ -206,17 +222,22 @@ function showLoginScreen() {
         return;
       }
       if (!selected) {
-        el.innerHTML = `<div class="login-box">${head}<p>اختار اسمك</p>
-          <div class="login-users">${AUTH.users.map(u => `<button class="btn login-user" data-uid="${u.syncId}">${U.esc(u.name)}</button>`).join('')}</div>
-          <div class="login-links"><a class="login-link" id="login-forgot">نسيت الرقم السري؟</a></div></div>`;
-        el.querySelectorAll('.login-user').forEach(b => b.addEventListener('click', () => { selected = AUTH.users.find(u => u.syncId === b.dataset.uid); pin = ''; paint(); }));
+        const users = loginPool();
+        el.innerHTML = `<div class="login-box">${head}
+          <p>اختار اسمك — <span class="login-branch-name">${U.esc(loginBranchName())}</span></p>
+          ${users.length
+            ? `<div class="login-users">${users.map(u => `<button class="btn login-user" data-uid="${u.syncId}">${U.esc(u.name)}</button>`).join('')}</div>`
+            : '<p class="login-empty">مفيش موظفين متسجلين على الفرع ده.</p>'}
+          <div class="login-links"><a class="login-link" id="login-branch">تغيير الفرع</a><a class="login-link" id="login-forgot">نسيت الرقم السري؟</a></div></div>`;
+        el.querySelectorAll('.login-user').forEach(b => b.addEventListener('click', () => { selected = users.find(u => u.syncId === b.dataset.uid); pin = ''; paint(); }));
       } else {
         const keys = ['1','2','3','4','5','6','7','8','9','back','0','x'];
         el.innerHTML = `<div class="login-box">${head}<p>أهلًا ${U.esc(selected.name)} — اكتب الرقم السري</p>
+          <div class="login-branch-chip">${U.esc(loginBranchName())}</div>
           <div class="pin-dots">${[0,1,2,3].map(i => `<span class="${i < pin.length ? 'on' : ''}"></span>`).join('')}</div>
           <div class="pin-pad">${keys.map(k => k === 'x' ? '<span></span>' : `<button class="pin-key" data-k="${k}">${k === 'back' ? '⌫' : k}</button>`).join('')}</div>
           <div class="login-msg" id="login-msg"></div>
-          <div class="login-links">${AUTH.users.length > 1 ? '<a class="login-link" id="login-back">تغيير المستخدم</a>' : ''}<a class="login-link" id="login-forgot">نسيت الرقم السري؟</a></div></div>`;
+          <div class="login-links">${loginPool().length > 1 ? '<a class="login-link" id="login-back">تغيير المستخدم</a>' : ''}<a class="login-link" id="login-branch">تغيير الفرع</a><a class="login-link" id="login-forgot">نسيت الرقم السري؟</a></div></div>`;
         el.querySelectorAll('.pin-key').forEach(b => b.addEventListener('click', () => {
           if (b.dataset.k === 'back') { pin = pin.slice(0, -1); paint(); } else pushDigit(b.dataset.k);
         }));
@@ -225,6 +246,14 @@ function showLoginScreen() {
       }
       const forgot = el.querySelector('#login-forgot');
       if (forgot) forgot.addEventListener('click', () => { mode = 'recovery'; paint(); });
+      const chgBranch = el.querySelector('#login-branch');
+      if (chgBranch) chgBranch.addEventListener('click', async () => {
+        if (typeof BRANCH === 'undefined') return;
+        const picked = await BRANCH.openChooser(BRANCH.current);
+        await BRANCH.setCurrent(picked, { silent: true });
+        selected = loginPool().length === 1 ? loginPool()[0] : null;
+        pin = ''; mode = 'pin'; paint();
+      });
     }
     document.addEventListener('keydown', onKey);
     paint();
@@ -255,7 +284,6 @@ async function lockApp() {
   if (!AUTH.required) return;
   AUTH.user = null; U.closeModals();
   await showLoginScreen();
-  if (typeof BRANCH !== 'undefined') { try { await BRANCH.chooseOnOpen(); } catch (e) { console.error(e); } }
   applyUserUI(); route();
 }
 function startIdleWatch() {
@@ -273,16 +301,13 @@ async function onSyncPulled() {
   if (typeof BRANCH !== 'undefined') { try { await BRANCH.load(); BRANCH.renderSwitcher(); } catch (e) { console.error(e); } }
   if (AUTH.required && !AUTH.user && !loginVisible()) {
     U.closeModals();
-    await showLoginScreen();
-    if (typeof BRANCH !== 'undefined') { try { await BRANCH.chooseOnOpen(); } catch (e) { console.error(e); } }
-    applyUserUI(); route();
-  } else {
-    /* جهاز أول مرة: الفروع بتنزل من السحابة بعد الفتح، فبنعرض الاختيار مرة واحدة أول ما يبقى فيه أكتر من فرع */
+    /* جهاز أول مرة: الفروع بتنزل من السحابة بعد الفتح، فبنعرض الاختيار مرة واحدة قبل الدخول */
     if (typeof BRANCH !== 'undefined' && !BRANCH.gateShown && BRANCH.needsChoice()) {
       try { await BRANCH.chooseOnOpen(); } catch (e) { console.error(e); }
     }
-    applyUserUI();
-  }
+    await showLoginScreen();
+    applyUserUI(); route();
+  } else applyUserUI();
 }
 
 /* منع فتح نوافذ الإضافة/التعديل لمن لا يملك الصلاحية (حتى لو جه من زرار داخل شاشة تانية) */

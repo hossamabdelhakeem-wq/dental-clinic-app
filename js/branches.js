@@ -130,14 +130,36 @@ const BRANCH = {
   },
 
   /* ---------- شاشة اختيار الفرع عند الفتح ---------- */
-  /* الفروع الأول، والأسامي بعدين: الشاشة دي بتتعرض قبل أي رسم للتطبيق.
-     مفيش سؤيتشر ولا داتا ظاهرة وراها. الموظف المقيّد بفرع واحد مبيشوفهاش خالص. */
+  /* الفروع الأول، وبعدها الدخول: الشاشة دي بتتعرض قبل شاشة الدخول وقبل أي أسامي،
+     وبعدها شاشة الدخول بتعرض موظفين الفرع اللي اتختار بس. */
   needsChoice() {
-    return this.ready && this.list.length >= 2 && this.canSeeAll();
+    /* الشاشة دي بقت قبل الدخول، فمش بنعرف مين الواقف على الجهاز —
+       الشرط الوحيد إن فيه فرعين أو أكتر. الموظف المربوط بفرع واحد
+       (وكان آخر واحد دخل على الجهاز) بيتخطاها، شوف lastLoginBranch */
+    return this.ready && this.list.length >= 2;
+  },
+
+  /* آخر حساب دخل على الجهاز: لو موظف مربوط بفرع واحد، مش محتاج شاشة اختيار كل مرة */
+  async lastLoginBranch() {
+    if (typeof AUTH === 'undefined') return null;
+    const row = await DB.get('settings', 'lastLoginUser');
+    const sid = row && row.value;
+    if (!sid) return null;
+    const u = AUTH.users.find(x => x.syncId === sid);
+    if (!u) return null;
+    if (u.isAdmin && u.allBranches !== false) return null;   /* المدير بيشوف الفروع كل مرة */
+    return (u.branchId && this.byId(u.branchId)) ? u.branchId : null;
   },
 
   async chooseOnOpen() {
     if (!this.needsChoice()) return this.current;
+    const staffBranch = await this.lastLoginBranch();
+    if (staffBranch) {
+      this.gateShown = true;
+      this.current = staffBranch;
+      await DB.put('settings', { key: 'branchView', value: staffBranch });
+      return staffBranch;
+    }
     const saved = await DB.get('settings', 'branchView');
     const last = (saved && saved.value && (saved.value === this.ALL || this.byId(saved.value)))
       ? saved.value : this.defaultBranch().syncId;
@@ -172,7 +194,9 @@ const BRANCH = {
           </span>
           <span class="gate-branch-meta">المرضى: ${counts[b.syncId] || 0} · كود الملفات ${U.esc(b.code || 'P')}</span>
         </button>`).join('');
-      const allCard = `
+      const hasAllViewer = (typeof AUTH === 'undefined' || !AUTH.users || !AUTH.users.length)
+        || AUTH.users.some(u => u.isAdmin && u.allBranches !== false && u.active !== false);
+      const allCard = !hasAllViewer ? '' : `
         <button class="gate-branch gate-all" data-id="${this.ALL}">
           <span class="gate-branch-top">
             <span class="gate-branch-name">كل الفروع مع بعض</span>
