@@ -470,7 +470,7 @@ const AssistantPurchases = {
 
     const parts = [head];
     parts.push(`آخر فترة جرد لكل صنف (${this.cnt(rows.length, 'صنف واحد', 'صنفين', 'أصناف')} ${rows.length === 1 ? 'عنده' : 'عندهم'} جردين):`);
-    parts.push(rows.slice(0, 6).map((r) => `• ${r.name}: ${this.fmtDate(r.from)} → ${this.fmtDate(r.to)} (${r.days} يوم)\n   أول المدة ${this.qty(r.opening)}، المشتريات ${this.qty(r.bought)}، آخر المدة ${this.qty(r.closing)}\n   ${r.consumed < 0 ? 'الناتج بالسالب، يعني الحركات مش متسقة (توريد مش مسجل أو جرد غلط) — راجع حركات الصنف' : 'الاستهلاك في الفترة: ' + this.qty(r.consumed)}`
+    parts.push(rows.slice(0, 6).map((r) => `• ${r.name}: من ${this.fmtDate(r.from)} لـ ${this.fmtDate(r.to)} (${r.days} يوم)\n   أول المدة ${this.qty(r.opening)}، المشتريات ${this.qty(r.bought)}، آخر المدة ${this.qty(r.closing)}\n   ${r.consumed < 0 ? 'الناتج بالسالب، يعني الحركات مش متسقة (توريد مش مسجل أو جرد غلط) — راجع حركات الصنف' : 'الاستهلاك في الفترة: ' + this.qty(r.consumed)}`
       + (r.outs > 0 ? `\n   المسجل «صرف» في نفس الفترة: ${this.qty(r.outs)}${r.consumed > 0 ? ` (${Math.max(0, Math.round((1 - r.outs / r.consumed) * 100))}% من الاستهلاك مش مسجل صرف)` : ''}` : '\n   مفيش أي صرف مسجل في الفترة — الرقم ده من الجرد لوحده')).join('\n'));
     if (rows.length > 6) parts.push(`و${rows.length - 6} صنف كمان عندهم جردين — اسأل عن الصنف بالاسم.`);
 
