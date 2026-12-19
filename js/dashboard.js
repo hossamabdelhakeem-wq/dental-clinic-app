@@ -79,7 +79,7 @@ Views.dashboard = async function(main) {
     : [];
   const fuOldest = fuOpen.reduce((m, c) => Math.max(m, c.daysSince == null ? 0 : c.daysSince), 0);
   const followupHTML = `<div class="card" id="followup-card">
-      <div class="card-header-row"><h3><a class="card-link" href="#followups">📩 متابعة العلاج — حالات مفتوحة (${fuOpen.length})</a></h3>
+      <div class="card-header-row"><h3><a class="card-link" href="#followups">متابعة العلاج — حالات مفتوحة (${fuOpen.length})</a></h3>
         <a class="btn btn-sm btn-primary" href="#followups">افتح القائمة</a></div>
       <p class="muted-sm">${fuOpen.length ? `${fuOpen.length} حالة مستنية استكمال العلاج · أقدم واحدة من ${fuOldest} يوم · رسالة جاهزة لكل مريض من غير أي ذكر للفلوس` : 'مفيش حالات مفتوحة دلوقتي'}</p>
     </div>`;
