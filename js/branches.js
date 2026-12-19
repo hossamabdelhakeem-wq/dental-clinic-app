@@ -162,7 +162,8 @@ const BRANCH = {
       return staffBranch;
     }
     const saved = await DB.get('settings', 'branchView');
-    const last = (saved && saved.value && (saved.value === this.ALL || this.byId(saved.value)))
+    /* العرض المجمّع مش خيار هنا، فآخر فرع للوسم هو آخر فرع فعلي */
+    const last = (saved && saved.value && saved.value !== this.ALL && this.byId(saved.value))
       ? saved.value : this.defaultBranch().syncId;
     /* بنعلّم إن الشاشة اتفتحت قبل ما نستنى الاختيار، عشان مزامنة تانية ما تفتحش شاشة تانية فوقها */
     this.gateShown = true;
@@ -195,16 +196,7 @@ const BRANCH = {
           </span>
           <span class="gate-branch-meta">المرضى: ${counts[b.syncId] || 0} · كود الملفات ${U.esc(b.code || 'P')}</span>
         </button>`).join('');
-      const hasAllViewer = (typeof AUTH === 'undefined' || !AUTH.users || !AUTH.users.length)
-        || AUTH.users.some(u => u.isAdmin && u.allBranches !== false && u.active !== false);
-      const allCard = !hasAllViewer ? '' : `
-        <button class="gate-branch gate-all" data-id="${this.ALL}">
-          <span class="gate-branch-top">
-            <span class="gate-branch-name">كل الفروع مع بعض</span>
-            <span class="gate-tag gate-tag-soft">عرض</span>
-          </span>
-          <span class="gate-branch-meta">أرقام وجداول الفروع كلها — للقراءة بس، مش للتسجيل</span>
-        </button>`;
+      /* «كل الفروع مع بعض» مش خيار في شاشة الفتح: المدير بيفتحها من السويتشر بعد الدخول */
       const who = (typeof AUTH !== 'undefined' && AUTH.user) ? 'أهلًا ' + U.esc(AUTH.user.name) + ' — ' : '';
       el.innerHTML = `<div class="gate-box">
         <div class="gate-head">
@@ -213,7 +205,7 @@ const BRANCH = {
         </div>
         <h2>اختار الفرع</h2>
         <p class="gate-sub">${who}كل فرع لوحده: أسامي المرضى والزيارات والفلوس بتاعة الفرع اللي تختاره.</p>
-        <div class="gate-list">${cards}${allCard}</div>
+        <div class="gate-list">${cards}</div>
       </div>`;
       document.body.appendChild(el);
       document.body.classList.add('gate-open');
