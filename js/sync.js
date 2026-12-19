@@ -176,9 +176,16 @@ function listItemName(store, r) { return store === 'drugs' ? r.tradeName : (stor
 
 function initSupabaseClient(url, anonKey) {
   if (!url || !anonKey || typeof supabase === 'undefined') { supaClient = null; return null; }
-  try { supaClient = supabase.createClient(normalizeSupabaseUrl(url), anonKey); } catch (e) { supaClient = null; }
+  try {
+    /* كل طلب للسحابة بيتبعت معاه جلسة الجهاز. من غير جلسة، القاعدة بترفض القراءة والكتابة. */
+    const headers = {};
+    if (typeof CloudSession !== 'undefined' && CloudSession.token()) headers['x-clinic-session'] = CloudSession.token();
+    supaClient = supabase.createClient(normalizeSupabaseUrl(url), anonKey, { global: { headers } });
+  } catch (e) { supaClient = null; }
   return supaClient;
 }
+/* بعد أي دخول أو خروج: الاتصال بيتعاد بناؤه بالجلسة الجديدة */
+function resetSyncClient() { supaClient = null; }
 
 async function backfillSyncMeta() {
   const used = new Set();
@@ -454,6 +461,11 @@ async function runSyncPass(mode = 'both', opts = {}) {
   if (!navigator.onLine) return { ok: false, error: 'لا يوجد اتصال بالإنترنت حاليًا' };
   const cfg = await getSyncConfig();
   if (!cfg.enabled || !cfg.url || !cfg.anonKey) return { ok: false, error: 'المزامنة غير مفعّلة' };
+  /* جلسة الجهاز: تتجدد لوحدها قبل ما تنتهي، والجهاز بيفضل شغال محليًا لو مفيش نت */
+  if (typeof CloudSession !== 'undefined') {
+    await CloudSession.load();
+    if (CloudSession.needsRenew()) { await CloudSession.renew(); resetSyncClient(); }
+  }
   if (!supaClient) initSupabaseClient(cfg.url, cfg.anonKey);
   if (!supaClient) return { ok: false, error: 'تعذّر إنشاء الاتصال — راجع الرابط والمفتاح' };
   syncRunning = true;
@@ -534,6 +546,7 @@ async function initSyncEngine() {
   startLocalTabSync();          /* تحديث التابات على نفس الجهاز شغال حتى لو المزامنة السحابية مقفولة */
   const cfg = await getSyncConfig();
   if (!cfg.enabled || !cfg.url || !cfg.anonKey) return;
+  if (typeof CloudSession !== 'undefined') { await CloudSession.load(); await CloudSession.ensure(); }
   initSupabaseClient(cfg.url, cfg.anonKey);
   if (!supaClient) return;
   startRealtime();

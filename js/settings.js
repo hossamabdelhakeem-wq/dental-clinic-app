@@ -89,6 +89,14 @@ async function renderSyncCard(container) {
         <div class="stat-card"><div class="stat-label">آخر مزامنة ناجحة</div><div class="stat-value" style="font-size:14px">${cfg.lastSyncAt ? U.fmtDateTime(cfg.lastSyncAt) : 'لسه ماحصلتش'}</div></div>
       </div>
       ${cfg.lastError ? `<div class="error-box" style="margin-bottom:12px">آخر خطأ في المزامنة: ${U.esc(cfg.lastError)}</div>` : ''}
+      <div class="card" style="margin-bottom:12px">
+        <h3>جلسة الجهاز على السحابة</h3>
+        <p class="muted-sm" id="cloud-session-status">...</p>
+        <div class="stack-btns" style="flex-direction:row;flex-wrap:wrap">
+          <button class="btn" id="cloud-login-btn">دخول بالاسم والرقم السري</button>
+          <button class="btn btn-danger" id="cloud-logout-btn">خروج من السحابة</button>
+        </div>
+      </div>
       <div class="stack-btns" style="flex-direction:row;flex-wrap:wrap">
         <button class="btn btn-primary" id="sync-now-btn">مزامنة الآن</button>
         <button class="btn" id="sync-diag-btn">فحص الاتصال</button>
@@ -123,6 +131,47 @@ async function renderSyncCard(container) {
     container.querySelector('#sync-diag-result').innerHTML = `<div class="${res.ok ? 'card' : 'error-box'}" style="white-space:pre-line">${U.esc(res.message)}</div>`;
   };
   if (cfg.enabled) {
+    /* حالة جلسة الجهاز مع السحابة */
+    const csEl = container.querySelector('#cloud-session-status');
+    const paintSession = async () => {
+      if (typeof CloudSession === 'undefined' || !csEl) return;
+      await CloudSession.load();
+      if (CloudSession.valid()) {
+        const left = Math.max(0, Math.round((CloudSession.expiresAt() - Date.now()) / 86400000));
+        csEl.textContent = 'الجهاز داخل باسم ' + (CloudSession.name() || '—') +
+          (CloudSession.isAdmin() ? ' (مدير — كل الفروع)' : '') + ' — الجلسة سارية وهتتجدد لوحدها (باقي ' + left + ' يوم)';
+        csEl.style.color = '';
+      } else if (CloudSession.token()) {
+        csEl.textContent = 'الجلسة محتاجة تجديد — بتحصل لوحدها أول ما النت يرجع.';
+      } else {
+        csEl.textContent = 'الجهاز مش داخل على السحابة. المزامنة شغالة بالمفتاح العام دلوقتي، وهتتوقف لما تتقفل قاعدة البيانات — سجّل دخول الجهاز من هنا.';
+        csEl.style.color = '#b3261e';
+      }
+    };
+    paintSession();
+    container.querySelector('#cloud-login-btn').addEventListener('click', async () => {
+      if (typeof CloudSession === 'undefined') return;
+      const name = AUTH.user ? AUTH.user.name : '';
+      const pin = await CloudSession.askPin('دخول الجهاز على السحابة', 'اكتب اسمك والرقم السري — نفس اللي بتدخل بيه البرنامج.');
+      if (!pin) return;
+      const r = await CloudSession.login(name, pin);
+      if (r && r.ok) {
+        resetSyncClient();
+        U.toast('تم دخول الجهاز على السحابة');
+        await paintSession();
+        runSyncPass('both');
+      } else {
+        const m = { no_user: 'الاسم ده مش مفعّل على السحابة — فعّله من «الموظفين والصلاحيات».', bad_pin: 'الرقم السري غلط.', locked: 'الحساب مقفول مؤقتًا بعد محاولات غلط.', offline: 'مفيش اتصال بالسحابة دلوقتي.' };
+        U.toast((r && m[r.error]) || 'مقدرناش ندخل على السحابة', 'error');
+      }
+    });
+    container.querySelector('#cloud-logout-btn').addEventListener('click', async () => {
+      if (typeof CloudSession === 'undefined') return;
+      if (!(await U.confirm('خروج الجهاز من السحابة؟ المزامنة هتتوقف لحد ما تدخل تاني.'))) return;
+      await CloudSession.logout();
+      U.toast('تم الخروج من السحابة');
+      paintSession();
+    });
     const statusEl = container.querySelector('#sync-card-status');
     statusEl.textContent = navigator.onLine ? 'متصل ✅' : 'غير متصل بالإنترنت ⚪';
     container.querySelector('#sync-now-btn').addEventListener('click', async () => {

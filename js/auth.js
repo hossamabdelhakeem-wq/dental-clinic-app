@@ -157,12 +157,23 @@ function showLoginScreen() {
     const clinic = (typeof APP_STATE !== 'undefined' && APP_STATE.clinicInfo && APP_STATE.clinicInfo.name) || '';
     const msg = (t) => { const m = el.querySelector('#login-msg'); if (m) m.textContent = t || ''; };
 
-    async function finish(user) {
+    async function finish(user, pin) {
       AUTH.user = user; AUTH.fails = 0;
       /* بنفتكر آخر حساب دخل على الجهاز — لو موظف على فرع واحد، مش محتاج شاشة الفروع كل مرة */
       try { await DB.put('settings', { key: 'lastLoginUser', value: user.syncId }); } catch (e) { console.error(e); }
       /* الفرع بيتحدد من الحساب: الموظف على فرعه، والمدير بيكمّل على آخر فرع كان واقف عليه */
       if (typeof BRANCH !== 'undefined') { try { await BRANCH.applyForUser(user); } catch (e) { console.error(e); } }
+      /* جلسة الجهاز مع السحابة: الاسم والرقم السري هما هما، والجلسة بتتجدد لوحدها بعد كده */
+      if (typeof CloudSession !== 'undefined' && pin) {
+        CloudSession.login(user.name, pin).then((r) => {
+          if (r && r.ok) {
+            if (typeof resetSyncClient === 'function') resetSyncClient();
+            if (typeof runSyncPass === 'function') runSyncPass('both');
+          } else if (r && r.error === 'no_user') {
+            U.toast('الجهاز ده لسه مش مفعّل على السحابة — كلّم د. حسام يفعّله من الإعدادات', 'error');
+          }
+        }).catch(() => { });
+      }
       document.removeEventListener('keydown', onKey);
       el.removeEventListener('pointerdown', skipIntro);
       el.removeEventListener('keydown', skipIntro);
@@ -182,7 +193,7 @@ function showLoginScreen() {
     }
     async function submitPin() {
       if (Date.now() < AUTH.lockUntil) { pin = ''; paint(); msg('استنى ' + Math.ceil((AUTH.lockUntil - Date.now()) / 1000) + ' ثانية وجرّب تاني'); return; }
-      if (await verifyPin(selected, pin)) return finish(selected);
+      if (await verifyPin(selected, pin)) return finish(selected, pin);
       AUTH.fails++; pin = '';
       if (AUTH.fails >= 5) { AUTH.lockUntil = Date.now() + 30000; AUTH.fails = 0; paint(); msg('محاولات غلط كتير — استنى 30 ثانية'); return; }
       paint(); msg('الرقم السري غلط');
@@ -454,12 +465,26 @@ async function renderUsersCard(container) {
         <td>${u.allBranches ? '<span class="tag tag-soft">كل الفروع</span>' : U.esc(BRANCH.nameOf(u.branchId))}</td>
         <td>${u.isAdmin ? 'مدير (كل الصلاحيات + إدارة الموظفين)' : U.esc(permSummary(u))}</td>
         <td>${u.active === false ? 'موقوف' : 'نشط'}</td>
-        <td><button class="btn btn-sm" data-edit="${u.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del="${u.id}">حذف</button></td>
+        <td><button class="btn btn-sm" data-edit="${u.id}">تعديل</button> <button class="btn btn-sm" data-cloud="${u.id}">تفعيل السحابة</button> <button class="btn btn-sm btn-danger" data-del="${u.id}">حذف</button></td>
       </tr>`).join('')}</tbody></table></div>
     <button class="btn btn-primary" id="user-add-btn" style="margin-top:10px">+ إضافة موظف</button>`;
   const refresh = async () => { await loadAuthUsers(); applyUserUI(); if (!canDo('settings')) route(); else renderUsersCard(container); };
   container.querySelector('#user-add-btn').addEventListener('click', () => openUserModal(null, all, refresh));
   container.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => openUserModal(all.find(u => u.id === Number(b.dataset.edit)), all, refresh)));
+  container.querySelectorAll('[data-cloud]').forEach(b => b.addEventListener('click', async () => {
+    if (typeof CloudSession === 'undefined') return;
+    if (!CloudSession.isAdmin()) { U.toast('لازم تدخل على السحابة بحساب المدير الأول (الإعدادات ← المزامنة ← دخول بالاسم والرقم السري)', 'error'); return; }
+    const u = all.find(x => x.id === Number(b.dataset.cloud));
+    const pin = await CloudSession.askPin('تفعيل ' + u.name + ' على السحابة', 'اكتب الرقم السري بتاع ' + u.name + ' مرة واحدة بس. بعد كده بيدخل بيه عادي من أي جهاز.');
+    if (!pin) return;
+    const r = await CloudSession.rpc('clinic_staff_upsert', {
+      p_name: u.name, p_pin: pin,
+      p_branch: u.allBranches ? null : (u.branchId || null),
+      p_role: u.isAdmin ? 'admin' : 'staff',
+      p_active: u.active !== false
+    });
+    U.toast(r && r.ok ? 'اتفعّل على السحابة — يقدر يدخل من أي جهاز دلوقتي' : 'مقدرناش نفعّله على السحابة', r && r.ok ? 'success' : 'error');
+  }));
   container.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', async () => {
     const u = all.find(x => x.id === Number(b.dataset.del));
     if (AUTH.user && u.syncId === AUTH.user.syncId) { U.toast('مينفعش تحذف حسابك الحالي', 'error'); return; }
