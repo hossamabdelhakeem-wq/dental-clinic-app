@@ -32,7 +32,7 @@ Views.visits = async function(main, param, q = {}) {
   const tbody = main.querySelector('#visits-tbody');
   const draw = (list) => {
     tbody.innerHTML = list.map(v => `<tr class="row-click" data-href="#visits/${v.id}">
-      <td>${U.fmtDate(v.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(v))}</div></td><td>${U.esc((patients[v.patientId]||{}).fileNumber||'')}</td>
+      <td>${U.fmtDate(v.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(v))}</div></td><td>${U.esc((patients[v.patientId]||{}).fileNumber||'')}${BRANCH.tagHTML(v)}</td>
       <td>${U.esc((patients[v.patientId]||{}).fullName||'')}</td>
       <td>${U.esc(v.visitType||'')}</td><td>${U.esc(v.doctorName||'')}</td><td>${U.money(v.total)}</td><td>${U.money(v.paid)}</td>
       <td class="${v.remaining>0?'text-bad':''}">${U.money(v.remaining)}</td>
