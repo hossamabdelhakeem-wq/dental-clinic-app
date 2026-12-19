@@ -104,7 +104,7 @@ Views.payments = async function(main, param, q = {}) {
     <div class="table-wrap"><table class="table">
       <thead><tr><th>التاريخ</th><th>المريض</th><th>الطبيب</th><th>المبلغ</th><th>الطريقة</th><th>ملاحظات</th><th></th></tr></thead>
       <tbody>${payments.map(p => { const d = paymentDoctorOf(p, visitById); return `<tr>
-        <td>${U.fmtDate(p.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(p))}</div></td><td><a href="#patients/${p.patientId}">${U.esc((patients[p.patientId]||{}).fullName||'')}</a></td>
+        <td>${U.fmtDate(p.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(p))}</div>${BRANCH.tagHTML(p)}</td><td><a href="#patients/${p.patientId}">${U.esc((patients[p.patientId]||{}).fullName||'')}</a></td>
         <td class="${d.name ? '' : 'text-bad'}">${d.name ? U.esc(d.name) : 'غير منسوبة'}<div class="muted-sm">${d.name ? (d.fromVisit ? 'من الزيارة' : 'على الدفعة') : ''}</div></td>
         <td>${U.money(p.amount)}</td><td>${U.esc(p.method)}</td><td>${U.esc(p.notes||'')}</td><td style="white-space:nowrap"><button class="btn btn-sm" data-edit-pay="${p.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del-pay="${p.id}">حذف</button></td>
       </tr>`; }).join('') || `<tr><td colspan="7" class="empty-cell">لا توجد مدفوعات</td></tr>`}</tbody>

@@ -2,7 +2,7 @@
    backup.js — النسخ الاحتياطي والاستعادة + بيانات تجريبية
    ========================================================= */
 
-const ALL_STORE_NAMES = ['patients','appointments','visits','visitServices','services','serviceCategories','payments','expenses','expenseCategories','visitTypes','paymentMethods','appointmentStatuses','patientSources','drugs','prescriptions','prescriptionItems','prescriptionTemplates','treatmentPlans','doctors','users','inventoryItems','supplierInvoices','inventoryMovements','invoiceFiles','settings'];
+const ALL_STORE_NAMES = ['branches','patients','appointments','visits','visitServices','services','serviceCategories','payments','expenses','expenseCategories','visitTypes','paymentMethods','appointmentStatuses','patientSources','drugs','prescriptions','prescriptionItems','prescriptionTemplates','treatmentPlans','doctors','users','inventoryItems','supplierInvoices','inventoryMovements','invoiceFiles','settings'];
 
 Views.backup = async function(main) {
   main.innerHTML = `
@@ -54,12 +54,15 @@ Views.backup = async function(main) {
 
 async function doBackup() {
   const dump = {};
-  for (const s of ALL_STORE_NAMES) dump[s] = await DB.all(s);
-  dump._meta = { exportedAt: new Date().toISOString(), version: DB_VERSION };
+  /* المدير بياخد نسخة بكل الفروع. الموظف المقيّد بفرع بياخد نسخة فرعه بس. */
+  const allBranches = (typeof BRANCH === 'undefined') || BRANCH.canSeeAll();
+  for (const s of ALL_STORE_NAMES) dump[s] = allBranches ? await DB.rawAll(s) : await DB.all(s);
+  dump._meta = { exportedAt: new Date().toISOString(), version: DB_VERSION, branches: allBranches ? 'ALL' : BRANCH.current };
   const blob = new Blob([JSON.stringify(dump)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = url; a.download = `نسخة_احتياطية_عيادة_الاسنان_${U.todayISO()}.json`;
+  const brSuffix = allBranches ? '' : '_' + (BRANCH.byId(BRANCH.current) ? BRANCH.byId(BRANCH.current).name : '');
+  a.href = url; a.download = `نسخة_احتياطية_عيادة_الاسنان${brSuffix}_${U.todayISO()}.json`;
   document.body.appendChild(a); a.click(); a.remove();
   URL.revokeObjectURL(url);
   U.toast('تم تحميل النسخة الاحتياطية — خليها في مكان آمن، فيها مفتاح قاعدة البيانات');
@@ -67,15 +70,28 @@ async function doBackup() {
 
 async function doRestore() {
   const fileInput = document.getElementById('restore-file');
+  if (typeof BRANCH !== 'undefined' && !BRANCH.canSeeAll()) {
+    U.toast('الاستعادة متاحة للمدير بس، لأنها بتستبدل بيانات كل الفروع', 'error');
+    return;
+  }
   if (!fileInput.files.length) { U.toast('اختر ملف النسخة الاحتياطية أولًا', 'error'); return; }
   if (!(await U.confirm('سيتم استبدال كل البيانات الحالية بمحتوى الملف المختار. هل أنت متأكد؟'))) return;
   try {
     const text = await fileInput.files[0].text();
     const dump = JSON.parse(text);
+    /* لو الملف نسخة فرع واحد، بنستبدل سجلات الفرع ده بس ونسيب باقي الفروع زي ما هي */
+    const scope = dump._meta && dump._meta.branches;
+    const onlyBranch = (scope && scope !== 'ALL') ? scope : null;
     for (const s of ALL_STORE_NAMES) {
       if (['users', 'inventoryItems', 'supplierInvoices', 'inventoryMovements', 'invoiceFiles'].includes(s) && !Array.isArray(dump[s])) continue; // نسخة قديمة بدون الجداول دي: ماتمسحش الموجود
-      await DB.clear(s);
-      if (Array.isArray(dump[s])) for (const item of dump[s]) await DB.put(s, item);
+      if (onlyBranch && BRANCH_SCOPED_STORES.includes(s)) {
+        const mine = (await DB.rawAll(s)).filter(r => (r.branchId || DEFAULT_BRANCH_SYNCID) === onlyBranch);
+        for (const r of mine) await DB.rawDelete(s, r.id, { skipNotify: true });
+      } else {
+        await DB.clear(s);
+      }
+      /* rawPut: بنحافظ على فرع كل سجل زي ما هو في الملف */
+      if (Array.isArray(dump[s])) for (const item of dump[s]) await DB.rawPut(s, item);
     }
     U.toast('تم استعادة النسخة الاحتياطية بنجاح');
     location.hash = 'dashboard';

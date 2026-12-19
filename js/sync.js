@@ -39,7 +39,7 @@ let lastPassAt = 0;
 let wakeListenersAdded = false;
 
 const SYNC_ORDER = [
-  'users',
+  'branches','users',
   'serviceCategories','services','expenseCategories','visitTypes','paymentMethods',
   'appointmentStatuses','patientSources','drugs','prescriptionTemplates','doctors',
   'patients','appointments','visits','visitServices','payments','expenses',
@@ -67,6 +67,7 @@ const SYNC_SETUP_SQL = `do $$
 declare
   t text;
   tables text[] := array[
+    'branches',
     'patients','appointments','visits','visitServices','services','serviceCategories',
     'payments','expenses','expenseCategories','visitTypes','paymentMethods',
     'appointmentStatuses','patientSources','drugs','prescriptions','prescriptionItems',
@@ -82,6 +83,9 @@ begin
       deleted boolean not null default false
     )', t);
     execute format('create index if not exists %I on public.%I (updated_at)', t || '_updated_idx', t);
+    /* عمود الفرع: بيخلي نسخة السحابة نفسها مفصولة فرع فرع */
+    execute format('alter table public.%I add column if not exists branch_id text', t);
+    execute format('create index if not exists %I on public.%I (branch_id)', t || '_branch_idx', t);
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists "clinic_all" on public.%I', t);
     execute format('create policy "clinic_all" on public.%I for all to anon using (true) with check (true)', t);
@@ -179,7 +183,7 @@ function initSupabaseClient(url, anonKey) {
 async function backfillSyncMeta() {
   const used = new Set();
   for (const store of SYNC_ORDER) {
-    const all = await DB.all(store);
+    const all = await DB.rawAll(store);
     for (const r of all) {
       let want = r.syncId;
       if (LIST_STORES.includes(store)) {
@@ -193,7 +197,7 @@ async function backfillSyncMeta() {
       if (used.has(want)) want = uuid();
       used.add(want);
       if (want !== r.syncId) {
-        await DB.put(store, { ...r, syncId: want, updatedAt: r.updatedAt || new Date().toISOString(), _dirty: true }, SKIP);
+        await DB.rawPut(store, { ...r, syncId: want, updatedAt: r.updatedAt || new Date().toISOString(), _dirty: true }, SKIP);
       }
     }
   }
@@ -216,22 +220,53 @@ async function toRemote(store, rec) {
   return data;
 }
 
+/* عمود الفرع في السحابة: لو الجداول لسه مافيهاش branch_id بنكمّل من غيره
+   (والفصل بيفضل شغال محليًا)، وبنقول للمستخدم يشغّل كود الإعداد الجديد. */
+let branchColumnOk = null;
+async function branchColumnAvailable() {
+  if (branchColumnOk === null) {
+    const row = await DB.get('settings', 'syncBranchColumn');
+    branchColumnOk = row ? row.value !== false : true;
+  }
+  return branchColumnOk;
+}
+async function setBranchColumnAvailable(v) {
+  branchColumnOk = v;
+  await DB.put('settings', { key: 'syncBranchColumn', value: v });
+}
+function remoteBranchId(store, rec) {
+  if (!BRANCH_SCOPED_STORES.includes(store)) return null;   /* قوايم مشتركة بين الفروع */
+  return (rec && rec.branchId) || DEFAULT_BRANCH_SYNCID;
+}
+
 async function pushChanges() {
   if (!supaClient) return { pushed: 0 };
   let pushed = 0;
   const errors = [];
+  const withBranch = await branchColumnAvailable();
   for (const store of SYNC_ORDER) {
-    const all = await DB.all(store);
+    const all = await DB.rawAll(store);
     const dirty = all.filter(r => r._dirty && r.syncId);
     for (let i = 0; i < dirty.length; i += 400) {
       const chunk = dirty.slice(i, i + 400);
-      const rows = [];
-      for (const r of chunk) rows.push({ sync_id: r.syncId, data: await toRemote(store, r), updated_at: r.updatedAt, deleted: false });
-      const { error } = await supaClient.from(store).upsert(rows, { onConflict: 'sync_id' });
+      let rows = [];
+      for (const r of chunk) {
+        const row = { sync_id: r.syncId, data: await toRemote(store, r), updated_at: r.updatedAt, deleted: false };
+        if (withBranch) row.branch_id = remoteBranchId(store, r);
+        rows.push(row);
+      }
+      let res = await supaClient.from(store).upsert(rows, { onConflict: 'sync_id' });
+      if (res.error && withBranch && /branch_id/i.test(res.error.message)) {
+        /* الجداول لسه مافيهاش عمود الفرع: بنرفع من غيره لحد ما كود الإعداد يتشغّل */
+        await setBranchColumnAvailable(false);
+        rows = rows.map(({ branch_id, ...rest }) => rest);
+        res = await supaClient.from(store).upsert(rows, { onConflict: 'sync_id' });
+      }
+      const error = res.error;
       if (error) { if (OPTIONAL_STORES.includes(store) && isMissingTable(error.message)) continue; errors.push(`${store}: ${error.message}`); continue; }
       for (const r of chunk) {
-        const fresh = await DB.get(store, r.id);
-        if (fresh && fresh.updatedAt === r.updatedAt) await DB.put(store, { ...fresh, _dirty: false }, SKIP);
+        const fresh = await DB.rawGet(store, r.id);
+        if (fresh && fresh.updatedAt === r.updatedAt) await DB.rawPut(store, { ...fresh, _dirty: false }, SKIP);
       }
       pushed += chunk.length;
     }
@@ -266,10 +301,19 @@ function sameRecord(a, b) {
 
 async function applyRemoteRow(store, row) {
   if (!row.data || row.data._v !== 2) return 0;
-  const matches = await DB.byIndex(store, 'syncId', row.sync_id);
+  /* الحارس الحاسم: الجهاز مابيخزّنش غير الفروع المسموح له بيها.
+     (جهاز الفرع التاني بيرفض سجلات الفرع ده قبل ما تتكتب أصلًا.) */
+  const scope = (typeof BRANCH !== 'undefined') ? BRANCH.storableIds() : null;
+  if (scope) {
+    const b = row.data.branchId || row.branch_id || DEFAULT_BRANCH_SYNCID;
+    const shared = !BRANCH_SCOPED_STORES.includes(store);
+    const adminAccount = store === 'users' && row.data.allBranches === true;
+    if (!shared && !adminAccount && !scope.includes(b)) return 0;
+  }
+  const matches = await DB.rawByIndex(store, 'syncId', row.sync_id);
   const local = matches && matches[0];
   if (row.deleted) {
-    if (local) { await DB.delete(store, local.id, { skipTombstone: true, skipNotify: true }); return 1; }
+    if (local) { await DB.rawDelete(store, local.id, { skipNotify: true }); return 1; }
     return 0;
   }
   const { _fk, _v, ...rest } = row.data;
@@ -277,7 +321,7 @@ async function applyRemoteRow(store, row) {
   if (_fk) {
     for (const [field, refSync] of Object.entries(_fk)) {
       if (!refSync) { data[field] = null; continue; }
-      const m = await DB.byIndex(FK_MAP[store][field], 'syncId', refSync);
+      const m = await DB.rawByIndex(FK_MAP[store][field], 'syncId', refSync);
       data[field] = (m && m[0]) ? m[0].id : null;
     }
   }
@@ -287,16 +331,16 @@ async function applyRemoteRow(store, row) {
     if (local._dirty) return 0;
     if (local.updatedAt && row.updated_at < local.updatedAt) return 0;
     if (sameRecord(local, incoming)) return 0;
-    await DB.put(store, { ...incoming, id: local.id }, SKIP);
+    await DB.rawPut(store, { ...incoming, id: local.id }, SKIP);
     return 1;
   }
   try {
-    await DB.add(store, incoming, SKIP);
+    await DB.rawAdd(store, incoming, SKIP);
   } catch (e) {
     if (store === 'patients') {
       incoming.fileNumber = await nextFileNumber();
       incoming._dirty = true;
-      await DB.add(store, incoming, SKIP);
+      await DB.rawAdd(store, incoming, SKIP);
     } else { throw e; }
   }
   if (store === 'patients') await bumpPatientCounter(incoming.fileNumber);
@@ -314,9 +358,21 @@ async function pullChanges(stores) {
   const errors = [];
   for (const store of list) {
     let offset = 0;
+    const scope = (typeof BRANCH !== 'undefined') ? BRANCH.storableIds() : null;
     while (true) {
-      const { data: rows, error } = await supaClient.from(store).select('*').gt('updated_at', sinceQuery)
+      let q = supaClient.from(store).select('*').gt('updated_at', sinceQuery)
         .order('updated_at', { ascending: true }).range(offset, offset + 999);
+      /* جهاز مقيّد بفرع: بنسحب فرعه بس من السحابة نفسها (لو عمود الفرع موجود) */
+      const serverFilter = !!scope && BRANCH_SCOPED_STORES.includes(store) && await branchColumnAvailable();
+      if (serverFilter) {
+        q = (store === 'users') ? q.or(`branch_id.eq.${scope[0]},branch_id.is.null`) : q.eq('branch_id', scope[0]);
+      }
+      let { data: rows, error } = await q;
+      if (error && serverFilter && /branch_id/i.test(error.message)) {
+        await setBranchColumnAvailable(false);
+        ({ data: rows, error } = await supaClient.from(store).select('*').gt('updated_at', sinceQuery)
+          .order('updated_at', { ascending: true }).range(offset, offset + 999));
+      }
       if (error) { if (!(OPTIONAL_STORES.includes(store) && isMissingTable(error.message))) errors.push(`${store}: ${error.message}`); break; }
       if (!rows || !rows.length) break;
       for (const row of rows) {
@@ -510,8 +566,8 @@ async function disconnectSync() {
 
 async function fullResync() {
   for (const store of SYNC_ORDER) {
-    const all = await DB.all(store);
-    for (const r of all) await DB.put(store, { ...r, _dirty: true }, SKIP);
+    const all = await DB.rawAll(store);
+    for (const r of all) await DB.rawPut(store, { ...r, _dirty: true }, SKIP);
   }
   await saveSyncConfig({ lastPullAt: null });
   return runSyncPass('both');
@@ -552,6 +608,13 @@ async function diagnoseSync(urlRaw, keyRaw) {
     if (/failed to fetch|networkerror|load failed/i.test(otherErr)) return { ok: false, message: 'مقدرتش أوصل لـ Supabase — راجع الرابط والإنترنت.' };
     return { ok: false, message: 'خطأ من Supabase: ' + otherErr };
   }
-  if (missing.length) return { ok: true, message: 'الاتصال سليم ✅\nملحوظة: فيه جداول لسه ناقصة في Supabase (الموظفين أو المخزون والفواتير). شغّل كود SQL (اللي تحت) تاني مرة لو عايزهم يتزامنوا بين الأجهزة.' };
+  /* عمود الفرع: من غيره المزامنة شغالة، بس الفصل في نسخة السحابة بيبقى ناقص */
+  let branchCol = true;
+  try {
+    const { error: brErr } = await client.from('patients').select('branch_id').limit(1);
+    if (brErr && /branch_id/i.test(brErr.message)) branchCol = false;
+  } catch (e) { }
+  if (missing.length) return { ok: true, needsBranchColumn: !branchCol, message: 'الاتصال سليم ✅\nملحوظة: فيه جداول لسه ناقصة في Supabase (الموظفين أو المخزون والفواتير). شغّل كود SQL (اللي تحت) تاني مرة لو عايزهم يتزامنوا بين الأجهزة.' + (branchCol ? '' : '\nوفيه كمان عمود الفروع (branch_id) ناقص — شغّل نفس الكود عشان الفصل يبقى في السحابة كمان.') };
+  if (!branchCol) return { ok: true, needsBranchColumn: true, message: 'الاتصال سليم ✅\nبس عمود الفروع (branch_id) لسه مش موجود في الجداول. الفصل شغال على الأجهزة، وشغّل كود إعداد قاعدة البيانات (اللي تحت) عشان نسخة السحابة تتفصل فرع فرع كمان.' };
   return { ok: true, message: 'الاتصال سليم وكل الجداول موجودة ✅' };
 }

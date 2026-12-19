@@ -41,7 +41,7 @@ async function renderPatientsList(main, q = {}) {
   const renderRows = (list) => {
     tbody.innerHTML = list.map(p => `
       <tr class="row-click" data-href="#patients/${p.id}">
-        <td>${U.esc(p.fileNumber)}</td>
+        <td>${U.esc(p.fileNumber)}${BRANCH.tagHTML(p)}</td>
         <td><b>${U.esc(p.fullName)}</b>${(Array.isArray(p.familyLinks) && p.familyLinks.length) ? ' <span class="tag tag-soft" title="له أقارب مربوطين في ملفات تانية">عائلة</span>' : ''}</td>
         <td>${U.esc(p.phone)}</td>
         <td>${U.esc(p.gender||'')}</td>

@@ -132,6 +132,7 @@ Views.openNewPrescriptionModal = function(patientId, visitId, onSaved) {
 
 Views.viewPrescription = async function(rxId) {
   const rx = await DB.get('prescriptions', rxId);
+  if (!rx) { U.toast('الروشتة غير موجودة', 'error'); return; }
   const patient = await DB.get('patients', rx.patientId);
   const items = await DB.byIndex('prescriptionItems', 'prescriptionId', rxId);
   const info = APP_STATE.clinicInfo;

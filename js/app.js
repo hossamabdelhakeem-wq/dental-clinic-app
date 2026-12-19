@@ -28,6 +28,7 @@ async function boot() {
   APP_STATE.currency = info.value.currency || 'ج.م';
   document.getElementById('clinic-name-title').textContent = info.value.name;
   await loadAuthUsers();
+  await BRANCH.applyForUser(AUTH.user);
   /* أول رسمة تبقى غامقة زي شاشة الدخول، فمافيش فلاش أبيض قبلها */
   document.body.classList.remove('booting');
   if (AUTH.required) await showLoginScreen();
@@ -122,6 +123,7 @@ async function route() {
     console.error(err);
     main.innerHTML = `<div class="error-box">حدث خطأ غير متوقع: ${U.esc(err.message)}</div>`;
   }
+  if (typeof BRANCH !== 'undefined') BRANCH.afterRender(main);
 }
 
 function goto(hash) { location.hash = hash; }

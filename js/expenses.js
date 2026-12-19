@@ -58,7 +58,7 @@ Views.expenses = async function(main, param, q = {}) {
         <thead><tr><th>تاريخ التسجيل</th><th>الجهة/النوع</th><th>البيان</th><th>المبلغ</th><th></th></tr></thead>
         <tbody>${debts.map(e => `<tr class="row-click" data-edit="${e.id}">
           <td>${U.fmtDate(e.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(e))}</div></td><td>${U.esc((cats[e.categoryId]||{}).name||'')}</td>
-          <td>${U.esc(e.description||'')}</td><td class="text-bad">${U.money(e.amount)}</td>
+          <td>${U.esc(e.description||'')}${BRANCH.tagHTML(e)}</td><td class="text-bad">${U.money(e.amount)}</td>
           <td><button class="btn btn-sm btn-primary" data-pay="${e.id}">تم السداد</button></td>
         </tr>`).join('') || `<tr><td colspan="5" class="empty-cell">لا توجد ديون مفتوحة 🎉</td></tr>`}</tbody>
       </table></div>
@@ -72,7 +72,7 @@ Views.expenses = async function(main, param, q = {}) {
         <thead><tr><th>التاريخ</th><th>النوع</th><th>البيان</th><th>المبلغ</th><th>طريقة الدفع</th><th>الحالة</th></tr></thead>
         <tbody>${logRows.map(e => `<tr class="row-click" data-edit="${e.id}">
           <td>${U.fmtDate(isExpensePaid(e) ? (e.paidDate||e.date) : e.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(e))}</div></td><td>${U.esc((cats[e.categoryId]||{}).name||'')}</td>
-          <td>${U.esc(e.description||'')}</td><td>${U.money(e.amount)}</td><td>${U.esc(e.method||'')}</td>
+          <td>${U.esc(e.description||'')}${BRANCH.tagHTML(e)}</td><td>${U.money(e.amount)}</td><td>${U.esc(e.method||'')}</td>
           <td>${isExpensePaid(e) ? '<span class="status-pill" style="background:#2f8f5b22;color:#2f8f5b">مدفوع</span>' : '<span class="status-pill" style="background:#c0392b22;color:#c0392b">دين</span>'}</td>
         </tr>`).join('') || `<tr><td colspan="6" class="empty-cell">لا توجد مصروفات</td></tr>`}</tbody>
       </table></div>

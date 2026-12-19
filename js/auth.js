@@ -52,7 +52,9 @@ window.addEventListener('unhandledrejection', (ev) => {
 });
 
 async function loadAuthUsers() {
-  const all = await DB.all('users');
+  /* كل الحسابات الموجودة على الجهاز: شاشة الدخول لازم تعرض كل الموظفين،
+     وبعد الدخول كل حساب بيشوف فرعه بس. */
+  const all = await DB.rawAll('users');
   AUTH.users = all.filter(u => u.active !== false);
   AUTH.required = AUTH.users.length > 0;
   if (AUTH.user) AUTH.user = AUTH.users.find(u => u.syncId === AUTH.user.syncId) || null;
@@ -74,13 +76,15 @@ async function hashSecret(secret, salt) {
   for (let i = 0; i < 3000; i++) h = hashUuid(h + salt);
   return h;
 }
-async function createUserRecord({ name, pin, isAdmin, perms }) {
+async function createUserRecord({ name, pin, isAdmin, perms, branchId, allBranches }) {
   const salt = randomHex(8);
   const id = await DB.add('users', {
     name: String(name).trim(), salt, pinHash: await hashSecret(pin, salt),
     isAdmin: !!isAdmin, perms: perms || {}, active: true, createdAt: new Date().toISOString(),
+    branchId: allBranches ? null : (branchId || (typeof BRANCH !== 'undefined' ? BRANCH.defaultBranch().syncId : null)),
+    allBranches: !!allBranches,
   });
-  return DB.get('users', id);
+  return DB.rawGet('users', id);
 }
 async function verifyPin(user, pin) { return (await hashSecret(pin, user.salt)) === user.pinHash; }
 
@@ -125,8 +129,10 @@ function showLoginScreen() {
     const clinic = (typeof APP_STATE !== 'undefined' && APP_STATE.clinicInfo && APP_STATE.clinicInfo.name) || '';
     const msg = (t) => { const m = el.querySelector('#login-msg'); if (m) m.textContent = t || ''; };
 
-    function finish(user) {
+    async function finish(user) {
       AUTH.user = user; AUTH.fails = 0;
+      /* الفرع بيتحدد من الحساب: الموظف على فرعه، والمدير بيكمّل على آخر فرع كان واقف عليه */
+      if (typeof BRANCH !== 'undefined') { try { await BRANCH.applyForUser(user); } catch (e) { console.error(e); } }
       document.removeEventListener('keydown', onKey);
       el.removeEventListener('pointerdown', skipIntro);
       el.removeEventListener('keydown', skipIntro);
@@ -237,10 +243,12 @@ function applyUserUI() {
   renderSidebar();
   const search = document.querySelector('.global-search-wrap');
   if (search) search.style.display = canDo('patients') ? '' : 'none';
+  const combined = (typeof BRANCH !== 'undefined') && BRANCH.current === BRANCH.ALL;
   [['qa-patient', 'patients'], ['qa-appointment', 'appointments'], ['qa-visit', 'visits']].forEach(([id, p]) => {
-    const b = document.getElementById(id); if (b) b.style.display = canDo(p) ? '' : 'none';
+    const b = document.getElementById(id); if (b) b.style.display = (canDo(p) && !combined) ? '' : 'none';
   });
   renderUserBox();
+  if (typeof BRANCH !== 'undefined') BRANCH.renderSwitcher();
   if (typeof setActiveNav === 'function') setActiveNav(APP_STATE.route);
 }
 async function lockApp() {
@@ -261,6 +269,7 @@ function startIdleWatch() {
 /* بعد أي مزامنة جابت بيانات: لو ظهر موظفين من جهاز تاني، نطلب الدخول */
 async function onSyncPulled() {
   await loadAuthUsers();
+  if (typeof BRANCH !== 'undefined') { try { await BRANCH.load(); BRANCH.renderSwitcher(); } catch (e) { console.error(e); } }
   if (AUTH.required && !AUTH.user && !loginVisible()) {
     U.closeModals();
     await showLoginScreen();
@@ -275,6 +284,10 @@ async function onSyncPulled() {
     if (typeof f !== 'function') return;
     Views[name] = function (...args) {
       if (!canDo(perm)) { U.toast('ليس لديك صلاحية: ' + PERM_LABEL[perm], 'error'); return; }
+      if (typeof BRANCH !== 'undefined' && BRANCH.current === BRANCH.ALL) {
+        U.toast('اختار فرع الأول من فوق — العرض المجمّع للقراءة بس', 'error');
+        return;
+      }
       return f.apply(this, args);
     };
   };
@@ -317,7 +330,7 @@ const permGridHTML = (perms, disabled) => PERMISSIONS.map(p =>
   `<label class="perm-item"><input type="checkbox" data-perm="${p.key}" ${perms && perms[p.key] ? 'checked' : ''} ${disabled ? 'disabled' : ''}> ${p.label}</label>`).join('');
 
 async function renderUsersCard(container) {
-  const all = await DB.all('users');
+  const all = (typeof BRANCH !== 'undefined' && BRANCH.canSeeAll()) ? await DB.rawAll('users') : await DB.all('users');
   if (all.length === 0) {
     container.innerHTML = `
       <h3>الموظفين والصلاحيات</h3>
@@ -335,7 +348,7 @@ async function renderUsersCard(container) {
       if (!String(d.name).trim()) { U.toast('اكتب اسمك', 'error'); return; }
       if (!/^\d{4}$/.test(d.pin)) { U.toast('الرقم السري لازم 4 أرقام', 'error'); return; }
       if (d.pin !== d.pin2) { U.toast('تأكيد الرقم السري مش مطابق', 'error'); return; }
-      const admin = await createUserRecord({ name: d.name, pin: d.pin, isAdmin: true, perms: {} });
+      const admin = await createUserRecord({ name: d.name, pin: d.pin, isAdmin: true, perms: {}, branchId: null, allBranches: true });
       const code = makeRecoveryCode();
       await saveRecoveryCode(code);
       await loadAuthUsers();
@@ -355,11 +368,12 @@ async function renderUsersCard(container) {
   }
   container.innerHTML = `
     <h3>الموظفين والصلاحيات</h3>
-    <p class="muted">كل موظف بيدخل برقم سري من 4 أرقام، وبيشوف بس الشاشات اللي إنت تسمحله بيها. البرنامج بيتقفل لوحده بعد 10 دقايق من عدم الاستخدام. وكل زيارة أو دفعة أو مصروف بتتسجل باسم الموظف اللي دخّلها، والاسم بيظهر جنب التاريخ في السجلات.</p>
+    <p class="muted">كل موظف بيدخل برقم سري من 4 أرقام، وبيشوف بس الشاشات اللي إنت تسمحله بيها، وبس بيانات الفرع اللي تحدده له. البرنامج بيتقفل لوحده بعد 10 دقايق من عدم الاستخدام. وكل زيارة أو دفعة أو مصروف بتتسجل باسم الموظف اللي دخّلها، والاسم بيظهر جنب التاريخ في السجلات.</p>
     <div class="table-wrap"><table class="table table-compact">
-      <thead><tr><th>الاسم</th><th>الصلاحيات</th><th>الحالة</th><th></th></tr></thead>
+      <thead><tr><th>الاسم</th><th>الفرع</th><th>الصلاحيات</th><th>الحالة</th><th></th></tr></thead>
       <tbody>${all.map(u => `<tr>
         <td>${U.esc(u.name)}</td>
+        <td>${u.allBranches ? '<span class="tag tag-soft">كل الفروع</span>' : U.esc(BRANCH.nameOf(u.branchId))}</td>
         <td>${u.isAdmin ? 'مدير (كل الصلاحيات + إدارة الموظفين)' : U.esc(permSummary(u))}</td>
         <td>${u.active === false ? 'موقوف' : 'نشط'}</td>
         <td><button class="btn btn-sm" data-edit="${u.id}">تعديل</button> <button class="btn btn-sm btn-danger" data-del="${u.id}">حذف</button></td>
@@ -379,11 +393,16 @@ async function renderUsersCard(container) {
 
 function openUserModal(user, allUsers, onSaved) {
   const isNew = !user;
+  const canBranch = (typeof BRANCH !== 'undefined') && BRANCH.canSeeAll();
+  const branchField = canBranch ? `
+      <label>الفرع (بيشوف بياناته بس)<select name="branch" class="input">${BRANCH.list.map(b => `<option value="${U.esc(b.syncId)}" ${user && user.branchId === b.syncId ? 'selected' : ''}>${U.esc(b.name)}</option>`).join('')}</select></label>
+      <label class="perm-item"><input type="checkbox" name="allBranches" ${user && user.allBranches ? 'checked' : ''}> يشوف كل الفروع ويحوّل بينها</label>` : '';
   const overlay = U.openModal(isNew ? 'إضافة موظف' : 'تعديل: ' + user.name, `
     <form id="user-form" class="form-grid" autocomplete="off">
       <label>الاسم *<input name="name" class="input" value="${U.esc(user ? user.name : '')}"></label>
       <label>${isNew ? 'الرقم السري (4 أرقام) *' : 'رقم سري جديد (سيبه فاضي لو مش عايز تغيّره)'}<input name="pin" class="input" type="password" inputmode="numeric" maxlength="4"></label>
       <label class="span-2 perm-item"><input type="checkbox" name="isAdmin" ${user && user.isAdmin ? 'checked' : ''}> مدير (كل الصلاحيات + إدارة الموظفين)</label>
+      ${branchField}
       ${isNew ? '' : `<label class="span-2 perm-item"><input type="checkbox" name="active" ${user.active === false ? '' : 'checked'}> الحساب نشط</label>`}
       <div class="span-2" id="perm-section">
         <div class="muted-sm">اختار الصلاحيات (أو ابدأ بنموذج جاهز وعدّل عليه):</div>
@@ -394,7 +413,11 @@ function openUserModal(user, allUsers, onSaved) {
   digitsOnly(overlay.querySelector('[name=pin]'));
   const adminChk = overlay.querySelector('[name=isAdmin]');
   const setGrid = (keys) => overlay.querySelectorAll('[data-perm]').forEach(c => { c.checked = keys.includes(c.dataset.perm); });
-  adminChk.addEventListener('change', () => overlay.querySelectorAll('[data-perm]').forEach(c => { c.disabled = adminChk.checked; }));
+  adminChk.addEventListener('change', () => {
+    overlay.querySelectorAll('[data-perm]').forEach(c => { c.disabled = adminChk.checked; });
+    const allBr = overlay.querySelector('[name=allBranches]');
+    if (allBr && adminChk.checked) allBr.checked = true;
+  });
   overlay.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
     if (adminChk.checked) return;
     setGrid(b.dataset.preset === '__none' ? [] : PERM_PRESETS[b.dataset.preset]);
@@ -404,6 +427,10 @@ function openUserModal(user, allUsers, onSaved) {
     const name = f.querySelector('[name=name]').value.trim();
     const pin = f.querySelector('[name=pin]').value.trim();
     const isAdmin = adminChk.checked;
+    const allBrEl = f.querySelector('[name=allBranches]');
+    const brEl = f.querySelector('[name=branch]');
+    const allBranches = !!(allBrEl && allBrEl.checked);
+    const branchId = allBranches ? null : (brEl ? brEl.value : (user ? user.branchId : null));
     const active = isNew ? true : f.querySelector('[name=active]').checked;
     const perms = {};
     overlay.querySelectorAll('[data-perm]').forEach(c => { if (c.checked) perms[c.dataset.perm] = true; });
@@ -415,9 +442,9 @@ function openUserModal(user, allUsers, onSaved) {
       if (AUTH.user && user.syncId === AUTH.user.syncId && !active) { U.toast('مينفعش توقف حسابك الحالي', 'error'); return; }
     }
     if (isNew) {
-      await createUserRecord({ name, pin, isAdmin, perms });
+      await createUserRecord({ name, pin, isAdmin, perms, branchId, allBranches });
     } else {
-      const upd = { ...user, name, isAdmin, perms, active };
+      const upd = { ...user, name, isAdmin, perms, active, branchId, allBranches };
       if (pin) { upd.salt = randomHex(8); upd.pinHash = await hashSecret(pin, upd.salt); }
       await DB.put('users', upd);
     }

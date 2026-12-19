@@ -247,6 +247,17 @@ const U = {
   },
 };
 
+/* ---------- الفروع (ثوابت مشتركة، لازم تتحمّل قبل branches.js و db.js) ---------- */
+/* الفرع الافتراضي: كل البيانات القديمة (قبل الفروع) بتتعامل على إنها بتاعته */
+const DEFAULT_BRANCH_SYNCID = 'b0000000-0000-4000-a000-000000000001';
+/* الجداول اللي كل سجل فيها بيخص فرع واحد. أي جدول مش في القايمة دي مشترك بين الفروع
+   (قوايم الإعداد: خدمات، تصنيفات، طرق دفع، أدوية، روشتات جاهزة). */
+const BRANCH_SCOPED_STORES = [
+  'patients','appointments','visits','visitServices','payments','expenses',
+  'prescriptions','prescriptionItems','treatmentPlans','doctors','users',
+  'inventoryItems','supplierInvoices','inventoryMovements',
+];
+
 const APP_STATE = {
   currency: 'ج.م',
   clinicInfo: null,

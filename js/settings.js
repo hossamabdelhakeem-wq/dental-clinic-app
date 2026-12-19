@@ -47,6 +47,7 @@ Views.settings = async function(main, param) {
       <div id="list-manager-body"></div>
     </div>
 
+    <div class="card" id="branches-card"></div>
     <div class="card" id="rx-template-card"></div>
     <div class="card" id="users-card"></div>
     <div class="card" id="sync-card"></div>
@@ -70,6 +71,7 @@ Views.settings = async function(main, param) {
   tabs.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) showList(b.dataset.k); });
   showList(LIST_CONFIGS[0].key);
 
+  if (typeof BRANCH !== 'undefined') BRANCH.renderSettingsCard(main.querySelector('#branches-card'));
   renderRxTemplateCard(main.querySelector('#rx-template-card'));
   renderUsersCard(main.querySelector('#users-card'));
   renderSyncCard(main.querySelector('#sync-card'));
@@ -103,6 +105,7 @@ async function renderSyncCard(container) {
       </div>
     `}
     <div id="sync-diag-result" style="margin-top:12px"></div>
+    ${(typeof branchColumnOk !== 'undefined' && branchColumnOk === false) ? `<div class="error-box" style="margin-top:10px">عمود الفروع (branch_id) لسه مش موجود في جداول السحابة. الفصل شغال على الأجهزة، وشغّل كود إعداد قاعدة البيانات (تحت) مرة واحدة عشان نسخة السحابة تتقسم فرع فرع كمان.</div>` : ''}
     <details style="margin-top:14px">
       <summary style="cursor:pointer">كود إعداد قاعدة البيانات (SQL) — بيتشغّل مرة واحدة بس في Supabase</summary>
       <p class="muted-sm">انسخ الكود ← Supabase ← SQL Editor ← New query ← الصق ← Run.</p>
