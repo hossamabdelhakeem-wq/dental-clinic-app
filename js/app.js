@@ -9,6 +9,7 @@ const ROUTES = [
   { key: 'visits', label: 'الزيارات والعلاجات', icon: '🦷' },
   { key: 'prescriptions', label: 'الروشتات', icon: '💊' },
   { key: 'treatmentplans', label: 'خطط العلاج', icon: '🗂️' },
+  { key: 'followups', label: 'متابعة العلاج', icon: '📩', perm: 'visits' },
   { key: 'payments', label: 'المدفوعات', icon: '💰' },
   { key: 'debts', label: 'المديونيات', icon: '📋' },
   { key: 'expenses', label: 'المصروفات', icon: '🧾' },
@@ -105,6 +106,7 @@ async function route() {
       case 'visits': await Views.visits(main, param, query); break;
       case 'prescriptions': await Views.prescriptions(main, param, query); break;
       case 'treatmentplans': await Views.treatmentplans(main, param, query); break;
+      case 'followups': await Views.followups(main, param, query); break;
       case 'payments': await Views.payments(main, param, query); break;
       case 'debts': await Views.debts(main, param, query); break;
       case 'doctors': await Views.doctors(main, param, query); break;
