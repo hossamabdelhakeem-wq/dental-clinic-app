@@ -109,5 +109,16 @@ const CloudSession = {
 };
 
 /* البرنامج اتقفل أو الصفحة اتقفلت: الجلسة تنتهي */
+/* نسخة قديمة كانت بتحفظ الجلسة على الجهاز: بنمسحها أول ما البرنامج يفتح */
+async function purgeLegacySession() {
+  try {
+    if (typeof DB === 'undefined' || !DB.get) return;
+    const row = await DB.get('settings', 'cloudSession');
+    if (row) await DB.delete('settings', 'cloudSession');
+  } catch (e) { }
+}
+setTimeout(purgeLegacySession, 2500);
+window.addEventListener('load', () => setTimeout(purgeLegacySession, 2500));
+
 window.addEventListener('pagehide', () => { if (typeof CloudSession !== 'undefined') CloudSession.endLocal(true); });
 window.addEventListener('beforeunload', () => { if (typeof CloudSession !== 'undefined') CloudSession.endLocal(true); });
