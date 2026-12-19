@@ -62,6 +62,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
     }
     /* حالة النموذج: مفيش أي اختيار على الفلوس متسجل لوحده — لازم الموظف يختار بنفسه */
     const state = { paidMode: '', labMode: '', labPaid: '' };
+    const activeDocs = doctors.filter(d => d.active !== false);
     const overlay = U.openModal('تسجيل زيارة جديدة', `
       <div id="visit-gate-bar" class="visit-gate-bar">
         <b>قبل الحفظ:</b> <span id="gate-missing">كمّل البيانات المطلوبة</span>
@@ -82,8 +83,8 @@ Views.openNewVisitModal = function(patientId, opts={}) {
         </label>
         <label>دكتور الشيفت *
           <select name="doctorName" class="input" id="visit-doctor">
-            <option value="">اختر دكتور الشيفت...</option>
-            ${doctors.filter(d=>d.active!==false).map(d => `<option>${U.esc(d.name)}</option>`).join('')}
+            <option value="">${activeDocs.length ? 'اختر دكتور الشيفت...' : 'مفيش أطباء مسجلين — ضيف دكتور من الإعدادات الأول'}</option>
+            ${activeDocs.map(d => `<option>${U.esc(d.name)}</option>`).join('')}
           </select>
         </label>
         <label>التشخيص<input name="diagnosis" class="input"></label>
@@ -171,6 +172,9 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       <button class="btn btn-secondary" id="cancel-visit-btn">إلغاء الزيارة</button>
       <button class="btn btn-primary" id="save-visit-btn" disabled>حفظ الزيارة</button>
     `, {wide:true, noGuard:true});
+
+    /* Enter جوه الفورم ميعملش submit من غير البوابة */
+    overlay.querySelector('#visit-form').addEventListener('submit', (e) => e.preventDefault());
 
     /* ===== منع التنقل أو قفل النموذج قبل استكمال البيانات ===== */
     APP_STATE.formLock = true;
@@ -613,7 +617,12 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
   const overlay = U.openModal('تعديل الزيارة', `
     <form id="visit-edit-form" class="form-grid">
       <label>نوع الزيارة<select name="visitType" class="input">${types.map(t => `<option ${t === visit.visitType ? 'selected' : ''}>${U.esc(t)}</option>`).join('')}</select></label>
-      <label>دكتور الشيفت<select name="doctorName" class="input"><option value="">بدون تحديد</option>${docs.map(d => `<option ${d === visit.doctorName ? 'selected' : ''}>${U.esc(d)}</option>`).join('')}</select></label>
+      <label>دكتور الشيفت *
+        <select name="doctorName" class="input" id="ev-doctor">
+          <option value="" disabled ${visit.doctorName ? '' : 'selected'}>${docs.length ? 'اختر دكتور الشيفت...' : 'مفيش أطباء مسجلين — ضيف دكتور من الإعدادات الأول'}</option>
+          ${docs.map(d => `<option ${d === visit.doctorName ? 'selected' : ''}>${U.esc(d)}</option>`).join('')}
+        </select>
+      </label>
       <label class="span-2">التشخيص<input name="diagnosis" class="input" value="${U.esc(visit.diagnosis || '')}"></label>
       <label class="span-2">ملاحظات الطبيب<textarea name="doctorNotes" class="input" rows="2">${U.esc(visit.doctorNotes || '')}</textarea></label>
     </form>
@@ -646,9 +655,20 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
       <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty-cell">لا توجد خدمات</td></tr>';
     tb.querySelectorAll('.ev-pr').forEach(x => x.addEventListener('input', () => { items[+x.dataset.i].price = Number(x.value) || 0; calc(); }));
     tb.querySelectorAll('.ev-tooth').forEach(x => x.addEventListener('input', () => { items[+x.dataset.i].tooth = x.value; }));
-    tb.querySelectorAll('[data-rm]').forEach(b => b.addEventListener('click', () => { const it = items.splice(+b.dataset.rm, 1)[0]; if (it.id) removed.push(it.id); render(); calc(); }));
+    tb.querySelectorAll('[data-rm]').forEach(b => b.addEventListener('click', () => { const it = items.splice(+b.dataset.rm, 1)[0]; if (it.id) removed.push(it.id); render(); calc(); evGate(); }));
+    evGate();
   };
-  render(); calc();
+  /* بوابة التعديل زي شاشة الزيارة الجديدة: مفيش حفظ من غير دكتور شيفت ولا من غير خدمة */
+  function evMissing() {
+    const miss = [];
+    if (!String(overlay.querySelector('#ev-doctor').value || '').trim()) miss.push('دكتور الشيفت');
+    if (!items.length) miss.push('خدمة واحدة على الأقل');
+    return miss;
+  }
+  function evGate() { U.gate(overlay, '#ev-save', evMissing); }
+  render(); calc(); evGate();
+  overlay.querySelector('#ev-doctor').addEventListener('change', evGate);
+  overlay.querySelector('#visit-edit-form').addEventListener('submit', (e) => e.preventDefault());
   overlay.querySelector('#ev-dtype').addEventListener('change', calc); overlay.querySelector('#ev-dval').addEventListener('input', calc);
   overlay.querySelector('#ev-add').addEventListener('click', () => {
     const sel = overlay.querySelector('#ev-svc'), opt = sel.selectedOptions[0], pr = overlay.querySelector('#ev-price');
@@ -658,7 +678,8 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
     sel.value = ''; pr.value = ''; overlay.querySelector('#ev-tooth').value = ''; render(); calc();
   });
   overlay.querySelector('#ev-save').addEventListener('click', async () => {
-    if (!items.length) { U.toast('لازم خدمة واحدة على الأقل', 'error'); return; }
+    const evMiss = evMissing();
+    if (evMiss.length) { U.toast('ناقص: ' + evMiss.join(' · '), 'error'); return; }
     if (removed.length && !canDo('delete')) { U.toast('ليس لديك صلاحية حذف الخدمات', 'error'); return; }
     const { subtotal, total, remaining } = calc();
     /* تنزيل سعر الخدمة تحت الفلوس المحصّلة: تحذير واضح بس الحفظ بيكمّل */
