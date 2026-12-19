@@ -106,6 +106,12 @@ Views.dashboard = async function(main) {
       </div>
     </div>
 
+    <a class="an-dash-link" href="#analysis">
+      <span class="an-dash-ico">✦</span>
+      <span class="an-dash-txt"><b>التحليل</b><small>قراءة الأرقام — النهاردة والشهر، بتتحدث لوحدها</small></span>
+      <span class="an-dash-go">افتح ›</span>
+    </a>
+
     <h3 class="section-title">${isDay ? 'اليوم' : 'الشهر'}: ${label}</h3>
     <div class="summary-cards cols-3">
       ${card('الإيرادات', U.money(revenue), 'stat-good', '💰', 'kpi kpi-good', `#payments?${periodQ}`)}${card('المصروفات', U.money(expTotal), 'stat-bad', '🧾', 'kpi kpi-bad', `#expenses?status=paid&${periodQ}`)}${card('صافي الربح', U.money(revenue - expTotal), '', '📈', 'kpi kpi-net', `#reports?${periodQ}`)}

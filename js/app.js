@@ -4,6 +4,7 @@
 
 const ROUTES = [
   { key: 'dashboard', label: 'لوحة التحكم', icon: '🏠' },
+  { key: 'analysis', label: 'التحليل', icon: '✦', perm: 'reports' },
   { key: 'patients', label: 'المرضى', icon: '👤' },
   { key: 'appointments', label: 'المواعيد', icon: '📅' },
   { key: 'visits', label: 'الزيارات والعلاجات', icon: '🦷' },
@@ -100,6 +101,7 @@ async function route() {
   try {
     switch (key) {
       case 'dashboard': await Views.dashboard(main, param, query); break;
+      case 'analysis': await Views.analysis(main, param, query); break;
       case 'patients': await Views.patients(main, param, query); break;
       case 'appointments': await Views.appointments(main, param, query); break;
       case 'visits': await Views.visits(main, param, query); break;
