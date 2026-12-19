@@ -4,8 +4,16 @@
    محفوظ جوه البروكسي نفسه ومش بيوصل للصفحة. الصفحة بتبعت صور الفاتورة
    بس، والبروكسي بيرجّع بيانات منظّمة (مورد، أصناف، أعداد، أسعار، خصم، إجمالي).
 
-   لو النت قطع أو البروكسي وقع، البرنامج بيرجع لوحده للقراءة على الجهاز
-   (Tesseract) زي الأول — يعني مفيش شاشة بتقف.
+   لو النت قطع أو البروكسي وقع، البرنامج بيرجع للقراءة على الجهاز
+   (Tesseract) زي الأول — بس القراءة على الجهاز مابقتش بتتعرض للمراجعة
+   غير لما تكون سليمة: أسماء كاملة ومجموع مطابق لإجمالي الورقة.
+   القراءة المتقطعة بترجع برسالة واضحة بدل شاشة مليانة كلام ملهوش معنى.
+
+   تعديل 19/12/2026: الأسماء كانت بتوصل 2-3 حروف. السبب إن البروكسي لما
+   بيرفض الطلب (حد الدقيقة/الطلبات المتزامنة) البرنامج كان بيسقط بصمت على
+   قارئ الجهاز، وقارئ الجهاز بيسحب الأرقام صح وبيسيب الأسماء متقطعة، والشاشة
+   كانت بتعرضها كأنها قراءة عادية. بقى فيه إعادة محاولة للسحابة، وبوابة جودة
+   بترفض القراءة المتقطعة، وسطر تحت الشاشة بيورّي هل المجموع مطابق للورقة.
    ============================================================ */
 const VISION_PROXY = 'https://script.google.com/macros/s/AKfycbzYGu86g6ClnFr7kztMzEx-AjJ5zwiFRsk95GvRTvETSYo69lFKUzZcFMfaLeDdoK59WQ/exec';
 /* مفيش كود بيتكتب. الصفحة بتبعت توكن ثابت جواها (مش بيتعرض للمستخدم) والبروكسي
@@ -15,15 +23,18 @@ const VISION_APP = 'I1IrWNAmKp5ecnbpfMIsmwDY';
 
 const VISION_MAX_PAGES = 3;      /* أقصى عدد صفحات PDF بنبعتها */
 const VISION_MAX_SIDE = 1800;    /* أقصى بُعد للصورة قبل الإرسال */
+const VISION_RETRY_SIDE = 2400;  /* المحاولة التانية بترفع الدقة عشان الأسماء */
 const VISION_TIMEOUT = 90000;
+const VISION_TRIES = 3;          /* محاولات سحابية قبل ما نسقط على الجهاز */
 
 function visionOn() {
   return typeof fetch === 'function' && navigator.onLine !== false && !!VISION_PROXY;
 }
 
 /* صورة واحدة مضغوطة → base64 من غير المقدمة */
-async function visionShot(bitmap) {
-  const s = Math.min(1, VISION_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+async function visionShot(bitmap, maxSide) {
+  const side = maxSide || VISION_MAX_SIDE;
+  const s = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(bitmap.width * s));
   c.height = Math.max(1, Math.round(bitmap.height * s));
@@ -34,11 +45,12 @@ async function visionShot(bitmap) {
 }
 
 /* الملف (صورة أو PDF) → صور جاهزة للإرسال */
-async function visionPages(file, say) {
+async function visionPages(file, say, maxSide) {
+  const side = maxSide || VISION_MAX_SIDE;
   const isPdf = /pdf/i.test(file.type) || /\.pdf$/i.test(file.name);
   if (!isPdf) {
     const bmp = await createImageBitmap(file);
-    return [{ mime: 'image/jpeg', data: await visionShot(bmp) }];
+    return [{ mime: 'image/jpeg', data: await visionShot(bmp, side) }];
   }
   const buf = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: buf.slice(0) }).promise;
@@ -48,7 +60,7 @@ async function visionPages(file, say) {
     if (say) say('تجهيز صفحة ' + p + ' من ' + pdf.numPages + '…');
     const page = await pdf.getPage(p);
     const vp1 = page.getViewport({ scale: 1 });
-    const scale = Math.max(1, Math.min(3, VISION_MAX_SIDE / Math.max(vp1.width, vp1.height)));
+    const scale = Math.max(1, Math.min(4, side / Math.max(vp1.width, vp1.height)));
     const vp = page.getViewport({ scale });
     const c = document.createElement('canvas');
     c.width = Math.round(vp.width); c.height = Math.round(vp.height);
@@ -59,10 +71,10 @@ async function visionPages(file, say) {
 }
 
 /* قراءة الفاتورة بالموديل. بترجع نفس شكل نتيجة extractInvoice القديمة */
-async function visionExtractInvoice(file, onProgress) {
+async function visionExtractInvoice(file, onProgress, maxSide) {
   const say = (t) => { if (onProgress) onProgress(t); };
   say('قراءة الفاتورة بالموديل…');
-  const images = await visionPages(file, say);
+  const images = await visionPages(file, say, maxSide);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), VISION_TIMEOUT);
   let res, body;
@@ -79,7 +91,7 @@ async function visionExtractInvoice(file, onProgress) {
   }
   if (!body || !body.ok) {
     const err = new Error('vision: ' + ((body && body.error) || 'bad_response'));
-    if (body && (body.error === 'bad_code' || body.error === 'bad_app')) err.code = 'bad_code';
+    err.code = (body && (body.error === 'bad_code' || body.error === 'bad_app')) ? 'bad_code' : (body && body.error) || 'bad_response';
     throw err;
   }
   const d = body.data || {};
@@ -124,22 +136,145 @@ async function visionExtractInvoice(file, onProgress) {
   };
 }
 
+/* ---------- بوابة جودة القراءة ----------
+   قارئ الجهاز (Tesseract) بيسحب الأرقام صح وبيسيب أسماء الأصناف متقطعة
+   2-3 حروف. الشكل ده كان بيتعرض كأنه قراءة عادية، فبقى مرفوض: لازم أسماء
+   فيها حروف كفاية، والمجموع مطابق لإجمالي الورقة، قبل ما المراجعة تتفتح. */
+function visionLetters(s) {
+  return (String(s || '').match(/[A-Za-z\u0621-\u064A]/g) || []).length;
+}
+function visionItemsSum(items) {
+  return (items || []).reduce(function (s, it) {
+    const q = Number(it.qty), p = Number(it.unitPrice);
+    return s + (q > 0 && it.unitPrice != null && !isNaN(p) ? q * p : 0);
+  }, 0);
+}
+/* بترجع '' لو القراءة سليمة، أو سبب الرفض */
+function visionReadProblem(ex) {
+  const items = (ex && ex.items) || [];
+  if (!items.length) return 'no_items';
+  const named = items.filter(function (i) { return String(i.name || '').trim(); });
+  if (!named.length) return 'no_names';
+  /* الوسيط أنسب من المتوسط: فاتورة فيها كام صنف باسم قصير مش مشكلة، لكن قراءة
+     أسماءها كلها 2-3 حروف (زي قارئ الجهاز) لازم تتوقف */
+  const lens = named.map(function (i) { return visionLetters(i.name); }).sort(function (a, b) { return a - b; });
+  const med = lens[Math.floor(lens.length / 2)];
+  const shortN = lens.filter(function (n) { return n < 4; }).length;
+  if (med < 5 || shortN / named.length > 0.5) return 'short_names';
+  const sum = visionItemsSum(items);
+  const pt = ex.printedTotal != null ? Number(ex.printedTotal) : null;
+  if (pt != null && pt > 0 && Math.abs(sum - pt) > Math.max(0.5, pt * 0.25)) return 'total_gap';
+  if (ex.source !== 'vision') {
+    if (pt == null) return 'no_total';
+    if (Math.abs(sum - pt) > 0.5) return 'total_gap';
+  }
+  return '';
+}
+function visionPause(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
 /* ---------- التركيب على شاشة رفع الفاتورة ---------- */
 (function () {
-  /* نغلّف extractInvoice: نحاول بالموديل الأول، ولو فشل نرجع للقراءة على الجهاز */
+  /* نغلّف extractInvoice: نحاول بالسحابة (بإعادة محاولة)، وبعدين الجهاز،
+     ومش بنسلّم شاشة مراجعة إلا لقراءة عدّت بوابة الجودة. */
   const localExtract = extractInvoice;
   extractInvoice = async function (file, onProgress) {
+    const say = (t) => { if (onProgress) onProgress(t); };
+    let lastWhy = '';
     if (visionOn()) {
-      try {
-        const v = await visionExtractInvoice(file, onProgress);
-        if (v && v.items && v.items.length) return v;
-      } catch (e) {
-        console.warn('قراءة الموديل ما نجحتش، هنقرا على الجهاز:', e && e.message);
-        if (onProgress) onProgress('القراءة السحابية مش متاحة دلوقتي — بنقرأ على الجهاز…');
+      for (let t = 1; t <= VISION_TRIES; t++) {
+        try {
+          const v = await visionExtractInvoice(file, onProgress, t === 1 ? VISION_MAX_SIDE : VISION_RETRY_SIDE);
+          const why = visionReadProblem(v);
+          if (!why) return v;
+          lastWhy = why;
+          console.warn('قراءة سحابية ناقصة (' + why + ') محاولة ' + t);
+        } catch (e) {
+          lastWhy = (e && (e.code || e.message)) || 'error';
+          console.warn('محاولة قراءة سحابية فشلت (' + t + '):', e && e.message);
+          if (e && e.code === 'bad_code') break; /* التوكن مرفوض — إعادة المحاولة مش هتفيد */
+        }
+        if (t < VISION_TRIES) {
+          say(lastWhy === 'busy'
+            ? 'القراءة السحابية مشغولة — بحاول تاني بعد لحظات…'
+            : 'القراءة السحابية ما رجعتش كاملة — بحاول تاني…');
+          await visionPause(t === 1 ? 5000 : 15000);
+        }
       }
     }
-    return localExtract(file, onProgress);
+    say('بنقرأ على الجهاز…');
+    let local = null;
+    try { local = await localExtract(file, onProgress); } catch (e) { local = null; }
+    if (local && !visionReadProblem(local)) return local;
+    const err = new Error('أسماء الأصناف طلعت متقطعة — جرّب ترفع الفاتورة تاني أو صوّرها أوضح');
+    err.code = 'read_unclear';
+    throw err;
   };
+
+  /* شكل شاشة المراجعة على الموبايل: خانة الصنف كانت بتتزنق في 40 بكسل
+     فكان بيبان منها 2-3 حروف بس. كل سطر بقى بلوك لوحده وخانة الصنف بعرض الشاشة. */
+  function visionInstallCss() {
+    if (document.getElementById('rv-css')) return;
+    const st = document.createElement('style');
+    st.id = 'rv-css';
+    st.textContent = [
+      '@media (max-width: 760px) {',
+      '  .rv-table thead { display: none; }',
+      '  #rv-tbody tr { display: block; border: 1px solid #dfe4ec; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; }',
+      '  #rv-tbody td { display: block; width: auto !important; padding: 3px 0; border: 0; }',
+      '  #rv-tbody td .input { width: 100% !important; font-size: 15px; }',
+      '  #rv-tbody td::before { content: attr(data-lbl); display: block; font-size: 12px; color: #6b7785; margin-bottom: 2px; }',
+      '  #rv-tbody td:first-child::before { content: ""; }',
+      '}',
+      '#rv-check { margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-weight: 600; }',
+      '#rv-check.ok { background: #e8f6ec; color: #1e7a3c; }',
+      '#rv-check.bad { background: #fdecea; color: #b3261e; }'
+    ].join('\n');
+    document.head.appendChild(st);
+  }
+
+  /* سطر تحت الشاشة بيورّي عدد الأصناف ومجموعهم وإجمالي الورقة والفرق —
+     عشان الحسبة تبان في المكان اللي بيبص فيه، مش في صندوق أحمر فوق الشاشة. */
+  function visionSumLine(ov) {
+    if (!ov || !ov.querySelector) return;
+    const sumEl = ov.querySelector('#rv-sum');
+    if (!sumEl || sumEl.querySelector('#rv-check')) return;
+    const bar = document.createElement('div');
+    bar.id = 'rv-check';
+    sumEl.appendChild(bar);
+    const money = (n) => (typeof U !== 'undefined' && U.money ? U.money(n) : String(Math.round(n * 100) / 100));
+    const refresh = () => {
+      const qty = {}, price = {};
+      ov.querySelectorAll('#rv-tbody input[data-f]').forEach((inp) => {
+        const i = inp.dataset.i;
+        if (inp.dataset.f === 'qty') qty[i] = inp.value;
+        else if (inp.dataset.f === 'unitPrice') price[i] = inp.value;
+      });
+      let tot = 0, n = 0;
+      Object.keys(qty).forEach((i) => {
+        const q = Number(qty[i]), p = price[i];
+        if (q > 0 && p !== '' && p != null && !isNaN(Number(p))) { tot += q * Number(p); n++; }
+      });
+      tot = Math.round(tot * 100) / 100;
+      const totalEl = ov.querySelector('#rv-paper-total');
+      const paper = totalEl && totalEl.value !== '' ? Number(totalEl.value) : null;
+      if (paper == null) {
+        bar.className = 'bad';
+        bar.textContent = '⚠️ مفيش إجمالي مقروء من الورقة — اكتبه فوق عشان نتأكد إن المجموع مظبوط.';
+        return;
+      }
+      const gap = Math.round((tot - paper) * 100) / 100;
+      if (Math.abs(gap) <= 0.5) {
+        bar.className = 'ok';
+        bar.textContent = '✓ ' + n + ' صنف — مجموعهم ' + money(tot) + ' — مطابق لإجمالي الفاتورة (' + money(paper) + ')';
+      } else {
+        bar.className = 'bad';
+        bar.textContent = '⚠️ ' + n + ' صنف — مجموعهم ' + money(tot) + ' — إجمالي الفاتورة ' + money(paper) + ' — فرق ' + money(Math.abs(gap)) + '. مينفعش تحفظ كده، راجع الأسطر.';
+      }
+    };
+    ov.addEventListener('input', refresh);
+    ov.addEventListener('change', refresh);
+    refresh();
+  }
 
   /* شاشة المراجعة بتكتب «اتقرت بالـ OCR» لكل حاجة مش PDF نصي — بنصحّح النص لو القراءة كانت بالموديل */
   const localReview = openInvoiceReview;
@@ -150,8 +285,28 @@ async function visionExtractInvoice(file, onProgress) {
       });
     } catch (e) { /* الشكل بس، مش هيوقف حاجة */ }
   };
+  function enhanceReview() {
+    try {
+      visionInstallCss();
+      const tbody = document.querySelector('#rv-tbody');
+      if (!tbody) return;
+      const ov = tbody.closest('.modal-overlay') || document;
+      const table = tbody.closest('table');
+      if (table) table.classList.add('rv-table');
+      const labels = ['الصنف', 'العدد', 'سعر الوحدة', 'الإجمالي', '', ''];
+      tbody.querySelectorAll('tr').forEach(function (tr) {
+        tr.querySelectorAll('td').forEach(function (td, i) { if (labels[i]) td.dataset.lbl = labels[i]; });
+      });
+      visionSumLine(ov);
+    } catch (e) { console.warn('تحسين شاشة المراجعة:', e && e.message); }
+  }
   openInvoiceReview = function (ex, fileInfo) {
     const r = localReview.apply(this, arguments);
+    /* openInvoiceReview أصلاً async — الشاشة بتتفتح بعد ما بيقرا المخزون، فالتحسين
+       بيتنفذ بعد ما الوعد يخلص، وفيه محاولة تانية متأخرة كضمان */
+    if (r && typeof r.then === 'function') r.then(enhanceReview, function () {});
+    else enhanceReview();
+    setTimeout(enhanceReview, 300);
     if (ex && ex.source === 'vision') { fixLabel(); setTimeout(fixLabel, 60); setTimeout(fixLabel, 250); }
     return r;
   };
