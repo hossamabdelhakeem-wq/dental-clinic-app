@@ -771,3 +771,28 @@ body.ai-open .modal-overlay { padding-left: 424px; }
 @media (max-width: 1200px) { body.ai-open .modal-overlay { padding-left: 20px; } }
 .ai-context-ok { background: #eaf7ef; border-color: #bfe3d0; }
 .ai-context-ok .ai-context-title { color: #17694a; }
+
+/* =========================================================
+   متابعة العلاج — حالات مفتوحة ورسالة لكل مريض
+   ========================================================= */
+.fu-list { display: flex; flex-direction: column; gap: 10px; }
+.fu-card { background: #fff; border: 1px solid var(--border); border-right: 3px solid var(--accent); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); }
+.fu-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.fu-name { font-weight: 700; font-size: 15px; color: var(--navy); }
+.fu-name a { color: inherit; text-decoration: none; }
+.fu-name a:hover { text-decoration: underline; }
+.fu-name .muted-sm { font-weight: 400; margin-right: 6px; }
+.fu-owed { font-size: 12.5px; font-weight: 700; color: var(--bad); background: #fdf0ef; border: 1px solid #f4d5d2; border-radius: 999px; padding: 2px 10px; white-space: nowrap; }
+.fu-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: #44506b; margin: 7px 0 10px; }
+.fu-meta b { color: var(--text); font-weight: 700; }
+.fu-days { color: var(--muted); font-weight: 600; }
+.fu-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.fu-bubble { background: #e9f5ec; border: 1px solid #cfe8d6; border-radius: 14px; border-top-right-radius: 4px; padding: 11px 13px; font-size: 13.5px; line-height: 1.95; color: #17301f; white-space: pre-wrap; margin: 8px 0; }
+@media (max-width: 480px) {
+  .fu-card { padding: 11px 12px; }
+  .fu-meta { font-size: 12px; }
+  .fu-actions .btn { flex: 1 1 auto; }
+}
+
+.fu-modal-actions { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; padding-bottom: 46px; }
+.fu-modal-actions .btn { flex: 1 1 30%; white-space: nowrap; }
