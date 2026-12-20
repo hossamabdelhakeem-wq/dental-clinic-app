@@ -417,6 +417,8 @@ function editedByLabel(rec) { return actorName(rec, 'edit'); }
 /* ---------- شاشة إدارة الموظفين (في الإعدادات) ---------- */
 function digitsOnly(input) { input.addEventListener('input', () => { input.value = input.value.replace(/\D/g, ''); }); }
 const permSummary = (u) => PERMISSIONS.filter(p => u.perms && u.perms[p.key]).map(p => p.label).join('، ') || 'بدون صلاحيات';
+/* مفتاح الاسم زي اللي على السحابة: حروف صغيرة ومن غير مسافات زيادة */
+const nameKeyOf = (n) => String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
 const permGridHTML = (perms, disabled) => PERMISSIONS.map(p =>
   `<label class="perm-item"><input type="checkbox" data-perm="${p.key}" ${perms && perms[p.key] ? 'checked' : ''} ${disabled ? 'disabled' : ''}> ${p.label}</label>`).join('');
 
@@ -459,14 +461,15 @@ async function renderUsersCard(container) {
   }
   container.innerHTML = `
     <h3>الموظفين والصلاحيات</h3>
-    <p class="muted">كل موظف بيدخل برقم سري من 4 أرقام، وبيشوف بس الشاشات اللي إنت تسمحله بيها، وبس بيانات الفرع اللي تحدده له. البرنامج بيتقفل لوحده بعد 10 دقايق من عدم الاستخدام. وكل زيارة أو دفعة أو مصروف بتتسجل باسم الموظف اللي دخّلها، والاسم بيظهر جنب التاريخ في السجلات.</p>
+    <p class="muted">كل موظف بيدخل برقم سري من 4 أرقام، وبيشوف بس الشاشات اللي إنت تسمحله بيها، وبس بيانات الفرع اللي تحدده له. البرنامج بيتقفل لوحده بعد 10 دقايق من عدم الاستخدام. وكل زيارة أو دفعة أو مصروف بتتسجل باسم الموظف اللي دخّلها، والاسم بيظهر جنب التاريخ في السجلات. وعمود «آخر دخول للسحابة» بيوري آخر مرة كل موظف دخل فيها من أي جهاز.</p>
     <div class="table-wrap"><table class="table table-compact">
-      <thead><tr><th>الاسم</th><th>الفرع</th><th>الصلاحيات</th><th>الحالة</th><th></th></tr></thead>
+      <thead><tr><th>الاسم</th><th>الفرع</th><th>الصلاحيات</th><th>الحالة</th><th>آخر دخول للسحابة</th><th></th></tr></thead>
       <tbody>${all.map(u => `<tr>
         <td>${U.esc(u.name)}</td>
         <td>${u.allBranches ? '<span class="tag tag-soft">كل الفروع</span>' : U.esc(BRANCH.nameOf(u.branchId))}</td>
         <td>${u.isAdmin ? 'مدير (كل الصلاحيات + إدارة الموظفين)' : U.esc(permSummary(u))}</td>
         <td>${u.active === false ? 'موقوف' : 'نشط'}</td>
+        <td class="last-login-cell" data-lk="${U.esc(nameKeyOf(u.name))}"><span class="muted-sm">—</span></td>
         <td><button class="btn btn-sm" data-edit="${u.id}">تعديل</button> <button class="btn btn-sm" data-cloud="${u.id}">تفعيل السحابة</button> <button class="btn btn-sm btn-danger" data-del="${u.id}">حذف</button></td>
       </tr>`).join('')}</tbody></table></div>
     <button class="btn btn-primary" id="user-add-btn" style="margin-top:10px">+ إضافة موظف</button>`;
@@ -486,7 +489,26 @@ async function renderUsersCard(container) {
       p_active: u.active !== false
     });
     U.toast(r && r.ok ? 'اتفعّل على السحابة — يقدر يدخل من أي جهاز دلوقتي' : 'مقدرناش نفعّله على السحابة', r && r.ok ? 'success' : 'error');
+    if (r && r.ok) renderUsersCard(container);
   }));
+  /* آخر دخول للسحابة: بنقراه من السحابة (للمدير بس) ونحطه جنب كل موظف */
+  (async () => {
+    const cells = Array.from(container.querySelectorAll('.last-login-cell'));
+    if (!cells.length) return;
+    const fillAll = (html) => cells.forEach(c => { c.innerHTML = '<span class="muted-sm">' + html + '</span>'; });
+    if (typeof CloudSession === 'undefined' || !CloudSession.isAdmin()) { fillAll('ادخل بحساب المدير على السحابة عشان تشوفه'); return; }
+    try {
+      const rows = await CloudSession.rpc('clinic_staff_list');
+      if (!Array.isArray(rows)) throw new Error('bad');
+      const byKey = {};
+      rows.forEach(r => { byKey[nameKeyOf(r.name)] = r; });
+      cells.forEach(c => {
+        const r = byKey[c.dataset.lk];
+        if (!r) { c.innerHTML = '<span class="muted-sm">لسه ما اتفعّلش على السحابة</span>'; return; }
+        c.textContent = r.last_login_at ? U.fmtDateTime(r.last_login_at) : 'لسه ما دخلش';
+      });
+    } catch (e) { fillAll('مقدرناش نقراه دلوقتي'); }
+  })();
   container.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', async () => {
     const u = all.find(x => x.id === Number(b.dataset.del));
     if (AUTH.user && u.syncId === AUTH.user.syncId) { U.toast('مينفعش تحذف حسابك الحالي', 'error'); return; }
