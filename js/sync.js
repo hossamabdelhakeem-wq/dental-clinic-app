@@ -8,6 +8,8 @@
 
 let supaClient = null;
 let syncRunning = false;
+let syncStartedAt = 0;          /* إمتى بدأت المزامنة الشغالة — عشان نعرف لو القفل علّق */
+const SYNC_STALE_MS = 90000;    /* قفل أقدم من كده يبقى معلّق، بنفكّه بدل ما المزامنة تقف خالص */
 let syncPending = null;
 let syncTimer = null;
 let realtimeChannels = [];
@@ -457,7 +459,16 @@ function flashSyncIndicator() {
 
 async function runSyncPass(mode = 'both', opts = {}) {
   if (needsRefresh && !userIsEditing()) refreshViewIfSafe();
-  if (syncRunning) { syncPending = { mode, opts }; return { ok: false, error: 'جاري تنفيذ مزامنة تانية بالفعل' }; }
+  if (syncRunning) {
+    /* مزامنة شغالة بالفعل: بنستنى بدل ما نفشل.
+       لو خلصت بندخل طلبنا في الطابور، ولو علّقت أكتر من ٩٠ ثانية بنفكّ القفل ونكمّل. */
+    const waitUntil = Date.now() + 45000;
+    while (syncRunning && Date.now() < waitUntil) await new Promise((r) => setTimeout(r, 400));
+    if (syncRunning) {
+      if (Date.now() - syncStartedAt < SYNC_STALE_MS) { syncPending = { mode, opts }; return { ok: true, queued: true }; }
+      syncRunning = false;
+    }
+  }
   if (!navigator.onLine) return { ok: false, error: 'لا يوجد اتصال بالإنترنت حاليًا' };
   const cfg = await getSyncConfig();
   if (!cfg.enabled || !cfg.url || !cfg.anonKey) return { ok: false, error: 'المزامنة غير مفعّلة' };
@@ -469,6 +480,7 @@ async function runSyncPass(mode = 'both', opts = {}) {
   if (!supaClient) initSupabaseClient(cfg.url, cfg.anonKey);
   if (!supaClient) return { ok: false, error: 'تعذّر إنشاء الاتصال — راجع الرابط والمفتاح' };
   syncRunning = true;
+  syncStartedAt = Date.now();
   if (!opts.quiet) notifySyncStatus('syncing');
   let result = { ok: true, pulled: 0 };
   try {
