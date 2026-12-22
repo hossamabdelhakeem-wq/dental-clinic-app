@@ -329,6 +329,11 @@ Views.openEditPaymentModal = async function(paymentId, onSaved) {
         await DB.put('visits', { ...vu, ...editStamp() });
       }
       if (linkedVisit.importedFrom !== 'legacy-sheet') await applyPaymentsToCase(Number(linkedVisit.patientId));
+    } else {
+      /* دفعة غير مربوطة بزيارة: مفيش زيارة تتحدّث مباشرة، فلازم نعيد تسوية كل زيارات المريض
+         من سجل الدفعات — وإلا المتبقي القديم يفضل زي ما هو (دين وهمي أو دين بيختفي). */
+      const pid = Number(p.patientId || 0);
+      if (pid) await applyPaymentsToCase(pid);
     }
     U.toast(docChanged ? `تم تعديل الدفعة — الطبيب بقى ${chosen || 'بدون تحديد'}` : 'تم تعديل الدفعة'); overlay.remove();
     if (onSaved) onSaved();
@@ -348,8 +353,10 @@ Views.deletePayment = async function(paymentId, onDone) {
     const paid = caseR2(Number(v.paid) - Number(p.amount));
     const remaining = caseR2(Number(v.remaining) + Number(p.amount));
     await DB.put('visits', { ...v, paid, remaining, ...editStamp() });
-  } else if (v) {
-    await applyPaymentsToCase(Number(v.patientId));
+  } else {
+    /* دفعة غير مربوطة بزيارة (أو زيارة عادية): إعادة تسوية رصيد المريض من سجل الدفعات */
+    const pid = Number((v && v.patientId) || p.patientId || 0);
+    if (pid) await applyPaymentsToCase(pid);
   }
   U.toast('تم حذف الدفعة'); if (onDone) onDone();
 };
