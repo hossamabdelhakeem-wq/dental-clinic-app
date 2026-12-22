@@ -638,10 +638,23 @@ async function exportPatientLedgerExcel(fromDate, toDate) {
 
 /* تعديل زيارة: النوع، الدكتور، التشخيص، الملاحظات، الخدمات (سعر/سن/حذف/إضافة)، الخصم. المدفوع بيفضل زي ما هو والمتبقي بيتحسب */
 Views.openEditVisitModal = async function(visitId, onSaved) {
-  const [visit, lines, visitTypes, doctors, services, cats] = await Promise.all([
-    DB.get('visits', visitId), DB.byIndex('visitServices', 'visitId', visitId), DB.all('visitTypes'), DB.all('doctors'), DB.all('services'), DB.all('serviceCategories')]);
+  const [visit, lines, visitTypes, doctors, services, cats, allVisits, allVisitServices] = await Promise.all([
+    DB.get('visits', visitId), DB.byIndex('visitServices', 'visitId', visitId), DB.all('visitTypes'), DB.all('doctors'), DB.all('services'), DB.all('serviceCategories'), DB.all('visits'), DB.all('visitServices')]);
   if (!visit) return;
   const items = lines.map(l => ({ ...l })); const removed = [];
+  /* نفس قاعدة شاشة الزيارة الجديدة: خدمة اتاخدت بسعر على نفس المريض في زيارة تانية
+     ممنوع تتضاف تاني في متابعة — المتابعة بتخصم من رصيدها. */
+  const chargedBefore = (serviceId, serviceName) => {
+    const name = String(serviceName || '').trim();
+    const sid = Number(serviceId || 0);
+    for (const v of allVisits) {
+      if (v.isDeleted || Number(v.patientId) !== Number(visit.patientId) || Number(v.id) === Number(visit.id)) continue;
+      const hit = allVisitServices.find(x => Number(x.visitId) === Number(v.id) && !x.refOnly && Number(x.price || 0) > 0
+        && ((sid && Number(x.serviceId) === sid) || (name && String(x.serviceName || '').trim() === name)));
+      if (hit) return { visit: v, line: hit };
+    }
+    return null;
+  };
   const types = visitTypes.map(v => v.name); if (visit.visitType && !types.includes(visit.visitType)) types.unshift(visit.visitType);
   const docs = doctors.filter(d => d.active !== false).map(d => d.name); if (visit.doctorName && !docs.includes(visit.doctorName)) docs.unshift(visit.doctorName);
   const overlay = U.openModal('تعديل الزيارة', `
@@ -696,17 +709,31 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
     const miss = [];
     if (!String(overlay.querySelector('#ev-doctor').value || '').trim()) miss.push('دكتور الشيفت');
     if (!items.length) miss.push('خدمة واحدة على الأقل');
+    /* متابعة: ممنوع إعادة حساب خدمة اتاخدت قبل كده على نفس المريض */
+    if (overlay.querySelector('#visit-edit-form select[name="visitType"]').value === 'متابعة') {
+      const dup = items.find(it => !it.refOnly && Number(it.price) > 0 && chargedBefore(it.serviceId, it.serviceName));
+      if (dup) miss.push(`«${dup.serviceName}» اتحسبت قبل كده في زيارة سابقة — المتابعة بتخصم من رصيدها ومش بتحسبها تاني`);
+    }
     return miss;
   }
   function evGate() { U.gate(overlay, '#ev-save', evMissing); }
   render(); calc(); evGate();
   overlay.querySelector('#ev-doctor').addEventListener('change', evGate);
+  overlay.querySelector('#visit-edit-form select[name="visitType"]').addEventListener('change', evGate);
   overlay.querySelector('#visit-edit-form').addEventListener('submit', (e) => e.preventDefault());
   overlay.querySelector('#ev-dtype').addEventListener('change', calc); overlay.querySelector('#ev-dval').addEventListener('input', calc);
   overlay.querySelector('#ev-add').addEventListener('click', () => {
     const sel = overlay.querySelector('#ev-svc'), opt = sel.selectedOptions[0], pr = overlay.querySelector('#ev-price');
     if (!opt || !opt.value) { U.toast('اختر الخدمة أولًا', 'error'); return; }
     if (pr.value === '' || isNaN(Number(pr.value))) { U.toast('أدخل سعر الحالة', 'error'); pr.focus(); return; }
+    /* في المتابعة: ممنوع نعيد حساب خدمة اتاخدت قبل كده على نفس المريض */
+    if (overlay.querySelector('#visit-edit-form select[name="visitType"]').value === 'متابعة') {
+      const dup = chargedBefore(opt.value, opt.dataset.name);
+      if (dup) {
+        U.toast(`«${opt.dataset.name}» اتحسبت قبل كده في زيارة ${U.fmtDate(dup.visit.date)} بسعر ${U.money(dup.line.price)} — المتابعة بتخصم من رصيدها ومش بتحسبها تاني. لو ده علاج جديد، غيّر نوع الزيارة من «متابعة» لزيارة جديدة.`, 'error');
+        return;
+      }
+    }
     items.push({ serviceId: Number(opt.value), serviceName: opt.dataset.name, tooth: overlay.querySelector('#ev-tooth').value, price: Number(pr.value) });
     sel.value = ''; pr.value = ''; overlay.querySelector('#ev-tooth').value = ''; render(); calc();
   });
