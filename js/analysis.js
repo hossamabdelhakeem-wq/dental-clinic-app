@@ -80,6 +80,17 @@ async function anCollect() {
     const c = mk === curMk ? cMonth : await computeCycle(from, to);
     trend.push({ mk, from, to, partial: mk === curMk, income: c.income, net: c.net, direct: c.direct, doctorPaid: c.doctorPaid, op: c.opTotal, visits: c.periodVisits.length });
   }
+  /* الفرق في الجدول: الشهور الكاملة بتتقارن بالشهر اللي قبلها كامل،
+     والشهر الحالي (لحد النهاردة) بيتقارن بنفس عدد أيام الشهر اللي فات —
+     عشان ما يطلعش فرق مفتعل بين شهر ناقص وشهر كامل. */
+  for (let i = 1; i < trend.length; i++) trend[i].cmpIncome = trend[i - 1].income;
+  if (trend.length) {
+    const lastT = trend[trend.length - 1];
+    if (lastT.partial) {
+      const cSlice = await computeCycle(prevMk + '-01', prevSameTo);
+      lastT.cmpIncome = cSlice.income;
+    }
+  }
 
   const newOn = (day) => patients.filter(p => !p.isDeleted && String(p.createdAt || '').slice(0, 10) === day).length;
   const metrics = (c) => ({ income: c.income, visits: c.periodVisits.length, expenses: anR2(c.direct + c.doctorPaid + c.opTotal), net: c.net, direct: c.direct, doctorPaid: c.doctorPaid, op: c.opTotal });
@@ -96,6 +107,19 @@ async function anCollect() {
     svc.set(k, row);
   });
   const topServices = [...svc.values()].sort((a, b) => b.revenue - a.revenue || b.count - a.count).slice(0, 5);
+
+  /* خدمات النهاردة: نفس الطريقة بس على زيارات اليوم */
+  const dayVisitIds = new Set(cToday.periodVisits.map(v => Number(v.id)));
+  const dsvc = new Map();
+  visitServices.forEach(l => {
+    if (!dayVisitIds.has(Number(l.visitId))) return;
+    const k = String(l.serviceName || 'خدمة غير مسماة').trim();
+    const row = dsvc.get(k) || { name: k, revenue: 0, count: 0 };
+    row.revenue = anR2(row.revenue + Number(l.price || 0));
+    row.count += 1;
+    dsvc.set(k, row);
+  });
+  const todayServices = [...dsvc.values()].sort((a, b) => b.revenue - a.revenue || b.count - a.count).slice(0, 5);
 
   const byWeekday = new Map();
   const byDate = new Map();
@@ -139,7 +163,7 @@ async function anCollect() {
     payCountMonth: cMonth.payRows.length,
     noDocMonth: cMonth.noDoc ? { count: cMonth.noDoc.count, amount: cMonth.noDoc.amount } : { count: 0, amount: 0 },
     docList: cMonth.docList,
-    trend, topServices, busiestWeekday, busiestDates, topOpCat, topOpCatToday,
+    trend, topServices, todayServices, busiestWeekday, busiestDates, topOpCat, topOpCatToday,
     weekDays, payByDay,
   };
 }
@@ -333,6 +357,14 @@ Views.analysis = async function (main, param, query) {
     ${anEqHTML(rcDay, true)}
     <p class="muted-sm an-note">الإيراد = الدفعات بتاريخ الاستلام. المصروفات = اللي اتدفع فعلًا. الصافي بنفس دورة الحسابات.</p>
 
+    <h3 class="section-title">أكتر خدمات النهاردة</h3>
+    <div class="card">
+      <div class="table-wrap"><table class="table table-compact">
+        <thead><tr><th>الخدمة</th><th>الإيراد</th><th>مرات</th></tr></thead>
+        <tbody>${f.todayServices.map(s => `<tr><td>${U.esc(s.name)}</td><td>${anMoney(s.revenue)}</td><td>${s.count}</td></tr>`).join('') || '<tr><td colspan="3" class="empty-cell">مفيش خدمات متسجلة النهاردة</td></tr>'}</tbody>
+      </table></div>
+    </div>
+
     <h3 class="section-title">إيراد آخر ٧ أيام</h3>
     <div class="card">
       ${barChart(f.weekDays.map(anShortDate), f.weekDays.map(d => f.payByDay[d] || 0))}
@@ -342,9 +374,8 @@ Views.analysis = async function (main, param, query) {
   const pcts = cycPercents([rcMonth.parts[0], rcMonth.parts[1], rcMonth.parts[2], Math.max(0, rcMonth.net)], rcMonth.income);
   const pctOf = (i) => (f.month.income > 0 ? pcts[i].toFixed(1) + '%' : '—');
   const dP = anPct(f.month.income, f.prevSame.income);
-  const trendRows = f.trend.map((t, i) => {
-    const prev = f.trend[i - 1];
-    const d = prev ? anPct(t.income, prev.income) : null;
+  const trendRows = f.trend.map((t) => {
+    const d = t.cmpIncome != null ? anPct(t.income, t.cmpIncome) : null;
     return `<tr${t.partial ? ' class="an-cur-month"' : ''}>
       <td>${anMonthLabel(t.mk)}${t.partial ? ' <span class="an-badge">لحد النهاردة</span>' : ''}</td>
       <td><bdi dir="ltr">${anMoney(t.income)}</bdi></td>
@@ -360,6 +391,8 @@ Views.analysis = async function (main, param, query) {
       <div class="stat-card kpi kpi-bad"><div class="stat-label">معمل ومواد على الحالات</div><div class="stat-value">${anMoney(rcMonth.parts[0])}</div></div>
       <div class="stat-card kpi kpi-doc"><div class="stat-label">مدفوعات الأطباء (فعلي)</div><div class="stat-value">${anMoney(rcMonth.parts[1])}</div></div>
       <div class="stat-card kpi kpi-op"><div class="stat-label">مصروفات تشغيل</div><div class="stat-value">${anMoney(rcMonth.parts[2])}</div></div>
+      <div class="stat-card kpi"><div class="stat-label">الزيارات</div><div class="stat-value">${f.month.visits}</div></div>
+      <div class="stat-card kpi"><div class="stat-label">مرضى جدد</div><div class="stat-value">${f.newMonth}</div></div>
       <div class="stat-card kpi kpi-net an-net-card"><div class="stat-label">صافي الربح</div><div class="stat-value ${rcMonth.net < 0 ? 'stat-bad' : 'stat-good'}">${anMoney(rcMonth.net)}</div></div>
     </div>
     ${anEqHTML(rcMonth)}
@@ -406,9 +439,9 @@ Views.analysis = async function (main, param, query) {
       }).join('')}</div>
       <div class="table-wrap"><table class="table table-compact">
         <thead><tr><th>الشهر</th><th>الإيراد</th><th>الفرق</th><th>الصافي</th></tr></thead>
-        <tbody>${trendRows}</tbody>
+        <tbody>${trendRows}${f.trend.length && f.trend[f.trend.length - 1].partial ? `<tr class="an-cmp-row"><td colspan="4">الشهر الحالي بيتقارن بنفس أيام ${anMonthLabel(f.prevMk)} (${f.dom} يوم)، مش بالشهر كامل.</td></tr>` : ''}</tbody>
       </table></div>
-      <p class="muted-sm">الشهور اللي فاتت كاملة، والشهر الحالي لحد النهاردة — عشان كده الفرق بيتقارن بالشهر اللي قبله كامل.</p>
+      <p class="muted-sm">الشهور اللي فاتت كاملة، والشهر الحالي لحد النهاردة.</p>
     </div>`;
 
   const rcActive = tab === 'day' ? rcDay : rcMonth;
@@ -535,6 +568,7 @@ document.addEventListener('visibilitychange', () => {
   .an-d{font-weight:700;font-size:11.5px}
   .an-d.up{color:var(--good)} .an-d.down{color:var(--bad)}
   .an-cur-month{background:#f7f9fe}
+  .an-cmp-row td{font-size:10px;color:var(--muted);background:#fbfcfe;line-height:1.8}
   .an-dash-link{display:flex;align-items:center;gap:12px;background:linear-gradient(135deg,#0f2647,#1b3d6d);color:#fff;text-decoration:none;border-radius:14px;padding:14px 16px;margin-bottom:6px;box-shadow:0 8px 22px rgba(16,24,40,.14)}
   .an-dash-ico{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:rgba(255,255,255,.14);font-size:16px;flex:0 0 auto}
   .an-dash-txt{display:flex;flex-direction:column;gap:2px;min-width:0}
