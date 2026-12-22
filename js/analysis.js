@@ -280,10 +280,11 @@ function anMonthLocal(f) {
     const s = f.topServices[0];
     out.push(`أكتر خدمة إيرادًا «${s.name}» (${anMoney(s.revenue)} في ${s.count} مرة)${f.busiestWeekday ? `، وأكتر يوم شغل ${f.busiestWeekday[0]} بـ ${f.busiestWeekday[1]} زيارة` : ''}.`);
   }
-  const withData = f.trend.filter(x => x.income > 0);
-  if (withData.length >= 2) {
-    const first = withData[0], last = withData[withData.length - 1];
-    out.push(`الاتجاه: الإيراد من ${anMonthLabel(first.mk)} (${anMoney(first.income)}) لـ ${anMonthLabel(last.mk)} (${anMoney(last.income)}) — ${last.income >= first.income ? 'صاعد' : 'نازل'} على مدى ${withData.length} شهور فيها بيانات.`);
+  /* الاتجاه من الشهور الكاملة بس — الشهر الحالي ناقص فمش داخل في المقارنة */
+  const full = f.trend.filter(x => x.income > 0 && !x.partial);
+  if (full.length >= 2) {
+    const first = full[0], last = full[full.length - 1];
+    out.push(`الاتجاه في الشهور الكاملة: الإيراد من ${anMonthLabel(first.mk)} (${anMoney(first.income)}) لـ ${anMonthLabel(last.mk)} (${anMoney(last.income)}) — ${last.income >= first.income ? 'صاعد' : 'نازل'} على ${full.length} شهور.`);
   }
   return out.slice(0, 5).join('\n');
 }
