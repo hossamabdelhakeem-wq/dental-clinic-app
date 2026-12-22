@@ -24,6 +24,10 @@ async function applyPaymentsToCase(patientId) {
   const byId = new Map(visits.map(v => [Number(v.id), v]));
   const applied = new Map(visits.map(v => [Number(v.id), 0]));
   const charged = visits.filter(v => !legacy.has(Number(v.id)) && Number(v.total || 0) > 0).sort(caseOrder);
+  /* الزيارات المستوردة من الشيت القديم: أرقامها محفوظة، لكن أي دفعة جديدة تفضل عليها
+     لازم تنقّص متبقيها — وإلا المريض يفضل مديون وهو دافع. */
+  const legacyOpen = visits.filter(v => legacy.has(Number(v.id)) && Number(v.remaining || 0) > 0).sort(caseOrder);
+  const legacyAdj = new Map();
   const payments = (await DB.all('payments')).filter(p => Number(p.patientId) === pid).sort(caseOrder);
   for (const p of payments) {
     const ownId = p.visitId == null ? null : Number(p.visitId);
@@ -43,12 +47,30 @@ async function applyPaymentsToCase(patientId) {
       applied.set(id, caseR2(applied.get(id) + take));
       amount = caseR2(amount - take);
     }
+    /* الباقي بينزل من متبقي الحالات المستوردة القديمة (الأقدم الأول) */
+    if (amount > 0) {
+      for (const v of legacyOpen) {
+        if (!(amount > 0)) break;
+        const id = Number(v.id);
+        const cur = legacyAdj.get(id) || { paid: 0, remaining: caseR2(v.remaining) };
+        if (!(cur.remaining > 0)) continue;
+        const take = Math.min(amount, cur.remaining);
+        cur.paid = caseR2(cur.paid + take);
+        cur.remaining = caseR2(cur.remaining - take);
+        legacyAdj.set(id, cur);
+        amount = caseR2(amount - take);
+      }
+    }
     /* الباقي (دفعة زيادة عن قيمة الحالة) بيفضل في سجل الدفعات من غير ما يتحسب على زيارة */
   }
   const changed = [];
   for (const v of visits) {
     const id = Number(v.id);
-    if (legacy.has(id)) continue;
+    if (legacy.has(id)) {
+      const adj = legacyAdj.get(id);
+      if (adj) changed.push({ ...v, paid: caseR2(Number(v.paid || 0) + adj.paid), remaining: adj.remaining });
+      continue;
+    }
     const paid = caseR2(applied.get(id));
     const remaining = Math.max(0, caseR2(Number(v.total || 0) - paid));
     if (caseR2(v.paid) !== paid || caseR2(v.remaining) !== remaining) changed.push({ ...v, paid, remaining });
