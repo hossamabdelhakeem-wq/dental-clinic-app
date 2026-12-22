@@ -347,7 +347,7 @@ async function renderPatientProfile(main, patientId) {
   main.querySelector('#btn-print-summary').addEventListener('click', () => printPatientSummary(patient, visits, payments, {totalServices, totalPaid, remaining, totalDiscount}));
   main.querySelector('#btn-export-patient').addEventListener('click', () => exportPatientExcel(patient, visits, payments));
   main.querySelector('#qa-new-visit').addEventListener('click', () => Views.openNewVisitModal(patient.id));
-  main.querySelector('#qa-followup').addEventListener('click', () => Views.openNewVisitModal(patient.id, { visitType: 'متابعة', prefillServiceName: 'متابعة', focusPrice: true }));
+  main.querySelector('#qa-followup').addEventListener('click', () => Views.openNewVisitModal(patient.id, { visitType: 'متابعة' }));
   main.querySelector('#qa-new-appt').addEventListener('click', () => Views.openNewAppointmentModal(patient.id));
   main.querySelector('#qa-add-payment').addEventListener('click', () => Views.openAddPaymentModal(patient.id, null, () => route()));
   bindPaymentEdit(main);
