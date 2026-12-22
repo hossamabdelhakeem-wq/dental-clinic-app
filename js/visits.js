@@ -110,6 +110,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
         </table>
       </div>
 
+      <div id="followup-hint" style="display:none;margin:10px 0 4px;padding:9px 12px;background:#eef4ff;border:1px solid #d3e0f7;border-radius:10px;color:#33415c;font-size:12.5px;line-height:1.7">زيارة متابعة: الخدمة القديمة مرجع بس ومش بتتحسب تاني — سجّل اللي اتحصّل في «المدفوع الآن». لو فيه خدمة جديدة اتعملت، ضيفها بسعرها.</div>
       <div class="form-grid" style="margin-top:10px">
         <label>نوع الخصم
           <select id="discount-type" class="input"><option value="fixed">مبلغ ثابت</option><option value="percentage">نسبة %</option></select>
@@ -248,6 +249,21 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const over = round2(cm.paid + paid - priceOfCase - alreadyOver);
       return { paid, price: priceOfCase, over: over > 0 ? over : 0, alreadyOver };
     };
+    /* هل الخدمة دي اتاخدت بسعر على نفس المريض في زيارة قديمة؟ (المتابعة مش بتحسبها تاني) */
+    const chargedBefore = (serviceId, serviceName) => {
+      const pid = Number(overlay.querySelector('#visit-patient-select').value || patientId || 0);
+      if (!pid) return null;
+      const name = String(serviceName || '').trim();
+      const sid = Number(serviceId || 0);
+      for (const v of allVisits) {
+        if (v.isDeleted || Number(v.patientId) !== pid) continue;
+        const hit = allVisitServices.find(x => Number(x.visitId) === Number(v.id) && !x.refOnly && Number(x.price || 0) > 0
+          && ((sid && Number(x.serviceId) === sid) || (name && String(x.serviceName || '').trim() === name)));
+        if (hit) return { visit: v, line: hit };
+      }
+      return null;
+    };
+
     const recalcTotals = () => {
       const subtotal = lineItems.reduce((s,it)=>s+Number(it.price||0),0);
       const total = currentTotal();
@@ -282,9 +298,15 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const hasLine = lineItems.length > 0 || !!pend;
       if (!hasLine) miss.push('خدمة واحدة على الأقل');
       const priced = lineItems.filter(it => !it.refOnly);
-      if (pend) priced.push({ price: pend.price, priceBlank: false, free: false });
+      /* الخدمة اللي اتكتب سعرها لازم تتحول لسطر بالزرار — مش بتتحسب لوحدها وقت الحفظ */
+      if (pend) miss.push('دوس «+ إضافة خدمة» عشان الخدمة اللي كتبت سعرها تتحسب');
       if (priced.some(it => it.priceBlank)) miss.push('سعر كل خدمة');
       else if (priced.some(it => !it.free && !(Number(it.price) > 0))) miss.push('سعر كل خدمة أو تحديدها «مجاني»');
+      /* المتابعة مش بتعيد حساب خدمة اتاخدت قبل كده على نفس المريض */
+      if (overlay.querySelector('select[name="visitType"]').value === 'متابعة') {
+        const dup = priced.find(it => !it.free && chargedBefore(it.serviceId, it.serviceName));
+        if (dup) miss.push(`«${dup.serviceName}» اتحسبت قبل كده في زيارة سابقة — المتابعة بتخصم من رصيدها ومش بتحسبها تاني`);
+      }
       if (!state.paidMode) miss.push('اختيار الدفع أو بدون دفع');
       if (state.paidMode === 'paid') {
         const raw = String(overlay.querySelector('#paid-now').value).trim();
@@ -350,7 +372,12 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       if (lineItems.length !== before) { renderItems(); recalcTotals(); }
     };
     const typeSel = overlay.querySelector('select[name="visitType"]');
-    const syncTypePrefill = () => { if (typeSel.value === 'متابعة') addPrevLines(); else removePrevLines(); recalcTotals(); };
+    const syncTypePrefill = () => {
+      if (typeSel.value === 'متابعة') addPrevLines(); else removePrevLines();
+      const hint = overlay.querySelector('#followup-hint');
+      if (hint) hint.style.display = typeSel.value === 'متابعة' ? 'block' : 'none';
+      recalcTotals();
+    };
     computePrev(); syncTypePrefill();
     typeSel.addEventListener('change', () => { syncTypePrefill(); updateGate(); });
     const patientSel = overlay.querySelector('#visit-patient-select');
@@ -407,6 +434,14 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const priceInput = overlay.querySelector('#svc-price');
       if (!opt || !opt.value) { U.toast('اختر الخدمة أولًا', 'error'); return; }
       if (priceInput.value === '' || isNaN(Number(priceInput.value))) { U.toast('أدخل سعر هذه الحالة قبل الإضافة', 'error'); priceInput.focus(); return; }
+      /* في المتابعة: ممنوع نعيد حساب خدمة اتاخدت قبل كده على نفس المريض */
+      if (overlay.querySelector('select[name="visitType"]').value === 'متابعة') {
+        const dup = chargedBefore(opt.value, opt.dataset.name);
+        if (dup) {
+          U.toast(`«${opt.dataset.name}» اتحسبت قبل كده في زيارة ${U.fmtDate(dup.visit.date)} بسعر ${U.money(dup.line.price)} — المتابعة بتخصم من رصيدها ومش بتحسبها تاني. لو ده علاج جديد، غيّر نوع الزيارة من «متابعة» لزيارة جديدة.`, 'error');
+          return;
+        }
+      }
       lineItems.push({ serviceId: Number(opt.value), serviceName: opt.dataset.name, tooth: overlay.querySelector('#svc-tooth').value, price: Number(priceInput.value) });
       sel.value = ''; overlay.querySelector('#svc-tooth').value = ''; priceInput.value = '';
       renderItems(); recalcTotals();
@@ -419,12 +454,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       if (miss.length) { U.toast('ناقص: ' + miss.join(' · '), 'error'); return; }
       const form = overlay.querySelector('#visit-form');
       const data = Object.fromEntries(new FormData(form).entries());
-      const pend = pendingService();
-      if (pend) {
-        lineItems.push({ serviceId: Number(pend.opt.value), serviceName: pend.opt.dataset.name, tooth: overlay.querySelector('#svc-tooth').value, price: pend.price, free: false });
-        overlay.querySelector('#svc-select').value = ''; overlay.querySelector('#svc-price').value = ''; overlay.querySelector('#svc-tooth').value = '';
-        renderItems(); recalcTotals();
-      }
+      /* مفيش سطر خدمة بيتضاف لوحده وقت الحفظ — البوابة بتطلب زرار «+ إضافة خدمة» */
       const subtotal = lineItems.reduce((s,it)=>s+Number(it.price||0),0);
       const dType = overlay.querySelector('#discount-type').value;
       const dVal = Number(overlay.querySelector('#discount-value').value)||0;
@@ -649,7 +679,10 @@ Views.openEditVisitModal = async function(visitId, onSaved) {
     return { subtotal, total, remaining };
   };
   const render = () => {
-    tb.innerHTML = items.map((it, i) => `<tr><td>${U.esc(it.serviceName)}</td>
+    tb.innerHTML = items.map((it, i) => it.refOnly ? `<tr><td>${U.esc(it.serviceName)}<div class="muted-sm">مرجع من زيارة سابقة — مش بتتحسب تاني</div></td>
+      <td>${U.esc(it.tooth || '-')}</td>
+      <td><span class="muted-sm">مرجع — مش محتسبة</span></td>
+      <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td></tr>` : `<tr><td>${U.esc(it.serviceName)}</td>
       <td><input class="input input-sm ev-tooth" data-i="${i}" value="${U.esc(it.tooth || '')}" style="width:80px"></td>
       <td><input type="number" class="input input-sm ev-pr" data-i="${i}" value="${it.price}"></td>
       <td><button type="button" class="btn btn-sm btn-danger" data-rm="${i}">حذف</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty-cell">لا توجد خدمات</td></tr>';
