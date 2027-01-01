@@ -870,3 +870,19 @@ body.gate-open .ai-fab, body.gate-open .ai-panel { display: none !important; }
 .login-branch-name { font-weight: 700; color: #0F766E; }
 .login-branch-chip { display: inline-block; margin: -4px auto 6px; padding: 3px 12px; border-radius: 999px; background: #EAF3F1; color: #0B5D56; font-size: 12px; font-weight: 600; }
 .login-empty { font-size: 13px; color: var(--muted); margin: 14px 0 4px; }
+
+/* ===== كارت «المتبقي على الخدمة» (المتابعة والتحصيل) ===== */
+.fu-balance { background:#eef4ff; border:1px solid #d3e0f7; border-radius:14px; padding:12px 14px; margin:6px 0 12px; }
+.fu-balance-title { color:#33415c; font-size:12.5px; font-weight:700; }
+.fu-balance-amount { line-height:1.35; margin:2px 0 4px; white-space:nowrap; }
+.fu-balance-num { font-size:30px; font-weight:800; color:#12325c; }
+.fu-balance-cur { font-size:14px; font-weight:600; color:#41506b; }
+.fu-balance-lines { color:#41506b; font-size:12.5px; line-height:1.9; }
+.fu-balance-btn { margin-top:10px; width:100%; font-size:16px; font-weight:700; padding:11px 18px; }
+.fu-balance-alt { margin-top:8px; background:transparent; border:1px dashed #9db4d6; color:#41506b; }
+.fu-balance-done { background:#eefaf1; border-color:#bfe3ca; }
+.fu-balance-ok { font-size:16px; font-weight:700; color:#1d7a3d; margin:4px 0; }
+.fu-collect-card { display:flex; align-items:center; justify-content:space-between; gap:18px; margin-bottom:12px; flex-wrap:wrap; }
+.fu-collect-card .fu-balance-amount { margin:0; }
+.fu-collect-card #btn-collect-balance { font-size:16px; font-weight:700; padding:12px 26px; white-space:nowrap; }
+@media (max-width:720px) { .fu-collect-card { flex-direction:column; align-items:stretch; } .fu-collect-card #btn-collect-balance { width:100%; } }
