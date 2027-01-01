@@ -886,3 +886,10 @@ body.gate-open .ai-fab, body.gate-open .ai-panel { display: none !important; }
 .fu-collect-card .fu-balance-amount { margin:0; }
 .fu-collect-card #btn-collect-balance { font-size:16px; font-weight:700; padding:12px 26px; white-space:nowrap; }
 @media (max-width:720px) { .fu-collect-card { flex-direction:column; align-items:stretch; } .fu-collect-card #btn-collect-balance { width:100%; } }
+
+/* «تم التحصيل»: خانة صغيرة جانب زرار التحصيل */
+.fu-collect-actions { display:flex; align-items:flex-end; gap:10px; flex-wrap:wrap; }
+.fu-taken { display:flex; flex-direction:column; gap:4px; font-size:12.5px; color:#33415c; font-weight:700; }
+.fu-taken input { width:130px; padding:9px 10px; font-size:15px; }
+.fu-collect-actions .fu-balance-btn { margin-top:0; width:auto; min-width:190px; }
+@media (max-width:720px) { .fu-collect-actions { flex-direction:column; align-items:stretch; } .fu-taken input { width:100%; } .fu-collect-actions .fu-balance-btn { width:100%; } }
