@@ -122,7 +122,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
         </table>
       </div>
 
-      <div id="followup-hint" style="display:none;margin:10px 0 4px;padding:9px 12px;background:#eef4ff;border:1px solid #d3e0f7;border-radius:10px;color:#33415c;font-size:12.5px;line-height:1.7">زيارة متابعة: الخدمة القديمة مرجع بس ومش بتتحسب تاني — سجّل اللي اتحصّل في «المدفوع الآن». لو فيه خدمة جديدة اتعملت، ضيفها بسعرها.</div>
+      <div id="followup-hint" style="display:none;margin:10px 0 4px;padding:9px 12px;background:#eef4ff;border:1px solid #d3e0f7;border-radius:10px;color:#33415c;font-size:12.5px;line-height:1.7">زيارة متابعة: الخدمة القديمة مرجع بس ومش بتتحسب تاني — المتبقي عليها جاهز في كارت «المتبقي على الخدمة» فوق، دوس «تحصيل المتبقي». لو فيه خدمة جديدة اتعملت، ضيفها بسعرها.</div>
       <div class="form-grid" style="margin-top:10px">
         <label>نوع الخصم
           <select id="discount-type" class="input"><option value="fixed">مبلغ ثابت</option><option value="percentage">نسبة %</option></select>
@@ -295,6 +295,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
         });
       return { total: round2(rows.reduce((s, r) => s + r.remaining, 0)), rows };
     };
+    let fuCardSync = () => {};
     const recalcTotals = () => {
       const subtotal = lineItems.reduce((s,it)=>s+Number(it.price||0),0);
       const total = currentTotal();
@@ -317,6 +318,7 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       ex.innerHTML = tooMuch ? `المدفوع أكبر من سعر الخدمة بـ ${U.money(over)} — اكيد فيه خدمة اتعملت وما اتسجلتش، ضيفها بسعرها قبل الحفظ <button type="button" class="btn btn-sm" id="ex-add-svc">ضيف الخدمة</button>` : '';
       const addBtn = overlay.querySelector('#ex-add-svc');
       if (addBtn) addBtn.addEventListener('click', () => { const sel = overlay.querySelector('#svc-select'); if (sel) { sel.scrollIntoView({ block: 'center' }); sel.focus(); } });
+      fuCardSync();
       updateGate();
     };
 
@@ -427,21 +429,58 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       card.innerHTML = `<div class="fu-balance-title">المتبقي على الخدمة</div>
         <div class="fu-balance-amount">${fuAmountHTML(bal.total)}</div>
         <div class="fu-balance-lines">${bal.rows.map(r => `<div>${U.esc(r.name)} — ${U.fmtDate(r.date)}: السعر ${U.money(r.total)} · اتدفع ${U.money(r.paid)} · <b>المتبقي ${U.money(r.remaining)}</b></div>`).join('')}</div>
-        <button type="button" class="btn btn-primary fu-balance-btn" id="fu-collect-btn">تحصيل المتبقي ${U.money(bal.total)}</button>
+        <div class="fu-collect-actions">
+          <label class="fu-taken">
+            <span>تم التحصيل</span>
+            <input type="number" id="fu-taken" class="input" min="0" step="0.01" inputmode="decimal" placeholder="اختياري">
+          </label>
+          <button type="button" class="btn btn-primary fu-balance-btn" id="fu-collect-btn">تحصيل المتبقي ${U.money(bal.total)}</button>
+        </div>
         <button type="button" class="btn btn-sm fu-balance-alt" id="fu-newcharge-btn">دي خدمة جديدة بسعرها</button>`;
-      card.querySelector('#fu-collect-btn').addEventListener('click', () => {
+      const takenEl = card.querySelector('#fu-taken');
+      const collectBtn = card.querySelector('#fu-collect-btn');
+      const paidEl = () => overlay.querySelector('#paid-now');
+      const setPaid = (v) => {
         state.paidMode = 'paid';
         overlay.querySelectorAll('[data-paymode]').forEach(x => x.classList.toggle('on', x.dataset.paymode === 'paid'));
         overlay.querySelector('#pay-fields').style.display = 'block';
         overlay.querySelector('#pay-unpaid-note').style.display = 'none';
-        const el = overlay.querySelector('#paid-now');
-        el.value = String(bal.total);
+        const el = paidEl();
+        el.value = v == null ? '' : String(v);
         el.dispatchEvent(new Event('input'));
+      };
+      const readTaken = () => {
+        const raw = String(takenEl.value).trim();
+        if (raw === '') return { taken: bal.total, blank: true, bad: false };
+        const n = Number(raw);
+        if (!(n > 0) || n > bal.total + 0.005) return { taken: n, blank: false, bad: true };
+        return { taken: round2(n), blank: false, bad: false };
+      };
+      const syncCard = () => {
+        const r = readTaken();
+        if (r.bad) {
+          collectBtn.disabled = true;
+          collectBtn.textContent = r.taken > bal.total ? `أكبر من المتبقي (${U.money(bal.total)})` : 'اكتب مبلغ أكبر من صفر';
+          return;
+        }
+        collectBtn.disabled = false;
+        collectBtn.textContent = r.blank ? `تحصيل المتبقي ${U.money(bal.total)}` : `متبقي ${U.money(round2(bal.total - r.taken))}`;
+      };
+      fuCardSync = syncCard;
+      takenEl.addEventListener('input', () => {
+        const r = readTaken();
+        if (!r.bad && !r.blank) setPaid(r.taken);
+        syncCard();
+      });
+      collectBtn.addEventListener('click', () => {
+        const r = readTaken();
+        if (r.bad) return;
+        setPaid(r.taken);
         recalcTotals();
         const pm = overlay.querySelector('#pay-method');
         pm.scrollIntoView({ block: 'center' });
         pm.focus();
-        U.toast(`المبلغ اتحط جاهز: ${U.money(bal.total)} — اختار طريقة الدفع وبعدين حفظ الزيارة`);
+        U.toast(`المبلغ اتحط جاهز: ${U.money(r.taken)} — اختار طريقة الدفع وبعدين حفظ الزيارة`);
       });
       card.querySelector('#fu-newcharge-btn').addEventListener('click', () => {
         const sel = overlay.querySelector('#svc-select');
@@ -594,15 +633,20 @@ Views.openNewVisitModal = function(patientId, opts={}) {
 
 /* تحصيل المتبقي على الخدمة بضغطة واحدة: المبلغ جاهز (مفيش كتابة ولا طرح)،
    طريقة الدفع والتاريخ هما الاختيارين المطلوبين، والدفعة بتتربط بالزيارة المفتوحة. */
-Views.openCollectBalanceModal = async function(patientId, visitId, onDone) {
+Views.openCollectBalanceModal = async function(patientId, visitId, onDone, wantAmount) {
   const [methods, bal, patient] = await Promise.all([DB.all('paymentMethods'), caseBalance(patientId), DB.get('patients', patientId)]);
-  const amount = caseR2(bal.remaining);
-  if (!(amount > 0.005)) { U.toast('مفيش متبقي على الخدمة — الحساب مكتمل'); return; }
+  const remaining = caseR2(bal.remaining);
+  if (!(remaining > 0.005)) { U.toast('مفيش متبقي على الخدمة — الحساب مكتمل'); return; }
+  /* المبلغ اللي هيتحصل: اللي اتكتب في «تم التحصيل»، وإلا المتبقي كله. مينفعش يزيد عن المتبقي. */
+  const wanted = Number(wantAmount);
+  const amount = (wanted > 0 && wanted <= remaining + 0.005) ? caseR2(Math.min(wanted, remaining)) : remaining;
+  const after = caseR2(remaining - amount);
   const overlay = U.openModal('تحصيل المتبقي على الخدمة', `
     <div class="fu-balance" style="margin:0 0 12px">
       <div class="fu-balance-title">المتبقي على الخدمة — ${U.esc((patient || {}).fullName || '')}</div>
       <div class="fu-balance-amount">${fuAmountHTML(amount)}</div>
-      <div class="fu-balance-lines">قيمة الخدمة ${U.money(bal.charged)} · اتدفع ${U.money(bal.paid)} · <b>المتبقي ${U.money(amount)}</b></div>
+      <div class="fu-balance-lines">قيمة الخدمة ${U.money(bal.charged)} · اتدفع ${U.money(bal.paid)} · <b>المتبقي ${U.money(remaining)}</b></div>
+      <div class="fu-balance-lines" style="margin-top:6px">هيتحصل الآن: <b>${U.money(amount)}</b> · يفضل على الخدمة: <b>${U.money(after)}</b></div>
     </div>
     <div class="form-grid">
       <label>طريقة الدفع *
@@ -615,7 +659,7 @@ Views.openCollectBalanceModal = async function(patientId, visitId, onDone) {
         <input type="date" id="cb-date" class="input" value="${U.todayISO()}">
       </label>
     </div>
-    <div class="muted-sm">المبلغ ثابت = المتبقي على الخدمة. مفيش حاجة تتكتب.</div>`, `
+    <div class="muted-sm">المبلغ جاي من «تم التحصيل» — لو عايز تحصّل المتبقي كله، اقفل وامسح الخانة.</div>`, `
     <button class="btn btn-secondary" data-close>إلغاء</button>
     <button class="btn btn-primary" id="cb-save">تأكيد تحصيل ${U.money(amount)}</button>`);
   const cbGate = () => U.gate(overlay, '#cb-save', () => {
@@ -631,13 +675,18 @@ Views.openCollectBalanceModal = async function(patientId, visitId, onDone) {
     const method = overlay.querySelector('#cb-method').value;
     const date = overlay.querySelector('#cb-date').value;
     if (!method || !date) return;
-    /* المبلغ بيتحسب تاني وقت الحفظ من سجل الدفعات — مش من رقم الشاشة */
+    /* المتبقي بيتحسب تاني وقت الحفظ من سجل الدفعات — والمبلغ المطلوب بيتقصّر عليه لو اتغيّر */
     const now = await caseBalance(patientId);
-    const pay = caseR2(now.remaining);
-    if (!(pay > 0.005)) { U.toast('الحساب اتظبط خلاص — مفيش متبقي على الخدمة'); overlay.remove(); if (onDone) onDone(); return; }
+    const stillOwed = caseR2(now.remaining);
+    if (!(stillOwed > 0.005)) { U.toast('الحساب اتظبط خلاص — مفيش متبقي على الخدمة'); overlay.remove(); if (onDone) onDone(); return; }
+    const pay = caseR2(Math.min(amount, stillOwed));
+    if (!(pay > 0.005)) { U.toast('المبلغ لازم يكون أكبر من صفر'); return; }
     await DB.add('payments', { patientId: Number(patientId), visitId: Number(visitId), date, amount: pay, method, notes: 'تحصيل متبقي الخدمة', createdAt: new Date().toISOString(), ...entryStamp() });
     await applyPaymentsToCase(Number(patientId));
-    U.toast(`تم تحصيل ${U.money(pay)} — الحساب بقى مكتمل`);
+    const left = caseR2(Math.max(0, stillOwed - pay));
+    U.toast(left > 0.005
+      ? `تم تحصيل ${U.money(pay)} — فاضل على الخدمة ${U.money(left)}`
+      : `تم تحصيل ${U.money(pay)} — الحساب بقى مكتمل`);
     overlay.remove();
     if (onDone) onDone();
   });
@@ -674,7 +723,13 @@ async function renderVisitDetail(main, visitId) {
         <div class="fu-balance-amount">${fuAmountHTML(bal.remaining)}</div>
         <div class="fu-balance-lines">قيمة الخدمة ${U.money(bal.charged)} · اتدفع ${U.money(bal.paid)} · <b>المتبقي ${U.money(bal.remaining)}</b></div>
       </div>
-      <button class="btn btn-primary btn-lg" id="btn-collect-balance">تحصيل المتبقي ${U.money(bal.remaining)}</button>
+      <div class="fu-collect-actions">
+        <label class="fu-taken">
+          <span>تم التحصيل</span>
+          <input type="number" id="fu-taken" class="input" min="0" step="0.01" inputmode="decimal" placeholder="اختياري">
+        </label>
+        <button class="btn btn-primary btn-lg" id="btn-collect-balance">تحصيل المتبقي ${U.money(bal.remaining)}</button>
+      </div>
     </div>` : `<div class="card fu-collect-card fu-balance-done">
       <div>
         <div class="fu-balance-title">المتبقي على الخدمة</div>
@@ -720,8 +775,41 @@ async function renderVisitDetail(main, visitId) {
       </div>
     </div>`;
   main.querySelector('#btn-add-payment').addEventListener('click', () => Views.openAddPaymentModal(patient.id, visitId, () => route()));
+  /* «تم التحصيل»: البنت بتكتب اللي خدته فعلًا، والزرار بيوري المتبقي بعد كده.
+     لو ما كتبتش حاجة، الزرار بيحصّل المتبقي كله. */
   const collectBtn = main.querySelector('#btn-collect-balance');
-  if (collectBtn) collectBtn.addEventListener('click', () => Views.openCollectBalanceModal(visit.patientId, visit.id, () => route()));
+  if (collectBtn) {
+    const remainingNow = caseR2(bal.remaining);
+    const takenEl = main.querySelector('#fu-taken');
+    const readTaken = () => {
+      const raw = String(takenEl.value).trim();
+      if (raw === '') return { taken: remainingNow, blank: true, bad: false };
+      const n = Number(raw);
+      if (!(n > 0) || n > remainingNow + 0.005) return { taken: n, blank: false, bad: true };
+      return { taken: caseR2(n), blank: false, bad: false };
+    };
+    const syncCollectBtn = () => {
+      const r = readTaken();
+      if (r.bad) {
+        collectBtn.disabled = true;
+        collectBtn.textContent = r.taken > remainingNow
+          ? `أكبر من المتبقي (${U.money(remainingNow)})`
+          : `اكتب مبلغ أكبر من صفر`;
+        return;
+      }
+      collectBtn.disabled = false;
+      collectBtn.textContent = r.blank
+        ? `تحصيل المتبقي ${U.money(remainingNow)}`
+        : `متبقي ${U.money(caseR2(remainingNow - r.taken))}`;
+    };
+    takenEl.addEventListener('input', syncCollectBtn);
+    syncCollectBtn();
+    collectBtn.addEventListener('click', () => {
+      const r = readTaken();
+      if (r.bad) return;
+      Views.openCollectBalanceModal(visit.patientId, visit.id, () => route(), r.taken);
+    });
+  }
   bindPaymentEdit(main);
   main.querySelector('#btn-edit-visit').addEventListener('click', () => Views.openEditVisitModal(visit.id, () => route()));
   const undoWO = main.querySelector('#btn-undo-writeoff');
