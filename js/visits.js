@@ -6,6 +6,10 @@ Views.visits = async function(main, param, q = {}) {
   if (param) return renderVisitDetail(main, Number(param));
   const allVisits = (await DB.all('visits')).filter(v => !v.isDeleted).sort((a,b) => b.date.localeCompare(a.date) || b.id-a.id);
   const patients = Object.fromEntries((await DB.all('patients')).map(p => [p.id, p]));
+  /* اللي اتحصّل في كل زيارة + متبقي كل مريض على حالته كلها */
+  const collectedByVisit = {}, caseRemaining = {};
+  for (const p of await DB.all('payments')) { if (p.visitId != null) collectedByVisit[Number(p.visitId)] = (collectedByVisit[Number(p.visitId)] || 0) + Number(p.amount || 0); }
+  for (const v of allVisits) caseRemaining[Number(v.patientId)] = (caseRemaining[Number(v.patientId)] || 0) + Number(v.remaining || 0);
   const from = q.from || '', to = q.to || '';
   const visits = allVisits.filter(v => (!from || v.date >= from) && (!to || v.date <= to));
   const filtered = !!(from || to);
@@ -34,8 +38,9 @@ Views.visits = async function(main, param, q = {}) {
     tbody.innerHTML = list.map(v => `<tr class="row-click" data-href="#visits/${v.id}">
       <td>${U.fmtDate(v.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(v))}</div></td><td>${U.esc((patients[v.patientId]||{}).fileNumber||'')}${BRANCH.tagHTML(v)}</td>
       <td>${U.esc((patients[v.patientId]||{}).fullName||'')}</td>
-      <td>${U.esc(v.visitType||'')}</td><td>${U.esc(v.doctorName||'')}</td><td>${U.money(v.total)}</td><td>${U.money(v.paid)}</td>
-      <td class="${v.remaining>0?'text-bad':''}">${U.money(v.remaining)}</td>
+      <td>${U.esc(v.visitType||'')}</td><td>${U.esc(v.doctorName||'')}</td><td style="white-space:nowrap">${U.money(v.total)}</td>
+      <td style="white-space:nowrap">${Number(v.total) > 0 ? U.money(v.paid) : U.money(collectedByVisit[Number(v.id)] || 0)}${Number(v.total) > 0 ? '' : '<div class="muted-sm">اتحصّل في الزيارة</div>'}</td>
+      <td style="white-space:nowrap" class="${(Number(v.total) > 0 ? v.remaining : caseRemaining[Number(v.patientId)]) > 0 ? 'text-bad' : ''}">${U.money(Number(v.total) > 0 ? v.remaining : caseRemaining[Number(v.patientId)])}${Number(v.total) > 0 ? '' : '<div class="muted-sm">على الحالة</div>'}</td>
     </tr>`).join('') || `<tr><td colspan="8" class="empty-cell">لا توجد زيارات</td></tr>`;
     tbody.querySelectorAll('.row-click').forEach(tr => tr.addEventListener('click', () => goto(tr.dataset.href)));
   };
@@ -49,6 +54,12 @@ Views.visits = async function(main, param, q = {}) {
   main.querySelector('#btn-export-ledger').addEventListener('click', () => exportPatientLedgerExcel());
 };
 
+/* رقم المتبقي بشكل كبير وواضح: الرقم بحجم كبير والعملة صغيرة جانبه */
+function fuAmountHTML(n) {
+  const num = Number(n || 0).toLocaleString('ar-EG', { maximumFractionDigits: 2 });
+  return `<span class="fu-balance-num">${num}</span> <span class="fu-balance-cur">${U.esc((APP_STATE && APP_STATE.currency) || 'ج.م')}</span>`;
+}
+
 const TOOTH_NUMBERS = [
   ...[18,17,16,15,14,13,12,11,21,22,23,24,25,26,27,28],
   ...[48,47,46,45,44,43,42,41,31,32,33,34,35,36,37,38],
@@ -61,12 +72,13 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       lineItems.push({ serviceId: null, serviceName: opts.prefillService.treatment, tooth: opts.prefillService.tooth || '', price: opts.prefillService.price || 0, qty: 1 });
     }
     /* حالة النموذج: مفيش أي اختيار على الفلوس متسجل لوحده — لازم الموظف يختار بنفسه */
-    const state = { paidMode: '', labMode: '', labPaid: '' };
+    const state = { paidMode: '', labMode: '', labPaid: '', allowRepeatKey: '' };
     const activeDocs = doctors.filter(d => d.active !== false);
     const overlay = U.openModal('تسجيل زيارة جديدة', `
       <div id="visit-gate-bar" class="visit-gate-bar">
         <b>قبل الحفظ:</b> <span id="gate-missing">كمّل البيانات المطلوبة</span>
       </div>
+      <div id="fu-balance-card" class="fu-balance" style="display:none"></div>
       <form id="visit-form" class="form-grid">
         <label class="span-2">المريض *
           <select name="patientId" required class="input" id="visit-patient-select" ${patientId?'disabled':''}>
@@ -163,10 +175,11 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       <label class="span-2" style="margin-top:10px">ملاحظات الطبيب<textarea id="doctor-notes" class="input" rows="2"></textarea></label>
 
       <div class="visit-totals">
-        <div>الإجمالي الفرعي: <b id="tot-subtotal">${U.money(0)}</b></div>
-        <div>بعد الخصم: <b id="tot-total">${U.money(0)}</b></div>
-        <div>المدفوع: <b id="tot-paid">${U.money(0)}</b></div>
-        <div>المتبقي: <b id="tot-remaining">${U.money(0)}</b></div>
+        <div id="tot-subtotal-row">الإجمالي الفرعي: <b id="tot-subtotal">${U.money(0)}</b></div>
+        <div id="tot-total-row">بعد الخصم: <b id="tot-total">${U.money(0)}</b></div>
+        <div id="tot-fu-note" class="muted-sm" style="display:none">مفيش قيمة جديدة على الزيارة دي — التحصيل بينزل من رصيد الخدمة الأصلية</div>
+        <div>المدفوع الآن: <b id="tot-paid">${U.money(0)}</b></div>
+        <div><span id="tot-remaining-label">المتبقي:</span> <b id="tot-remaining">${U.money(0)}</b></div>
         <div id="tot-excess" class="text-bad" style="display:none"></div>
       </div>
       `, `
@@ -264,6 +277,24 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       return null;
     };
 
+    /* ===== المتبقي على الخدمة: سعر الخدمة الأصلية − اللي اتدفع عليها =====
+       البنات مش مطلوب منهم طرح: الرقم جاهز في كارت، وزرار واحد بيحطه في «المدفوع الآن». */
+    const openBalances = () => {
+      const pid = Number(overlay.querySelector('#visit-patient-select').value || patientId || 0);
+      if (!pid) return { total: 0, rows: [] };
+      const rows = allVisits
+        .filter(v => !v.isDeleted && Number(v.patientId) === pid && round2(Number(v.remaining || 0)) > 0.005)
+        .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || Number(a.id) - Number(b.id))
+        .map(v => {
+          const names = allVisitServices
+            .filter(x => Number(x.visitId) === Number(v.id) && !x.refOnly && Number(x.price || 0) > 0)
+            .map(x => x.serviceName).join('، ');
+          const total = round2(Number(v.total || 0));
+          const remaining = round2(Number(v.remaining || 0));
+          return { id: v.id, date: v.date, name: names || v.visitType || 'خدمة', total, paid: round2(total - remaining), remaining };
+        });
+      return { total: round2(rows.reduce((s, r) => s + r.remaining, 0)), rows };
+    };
     const recalcTotals = () => {
       const subtotal = lineItems.reduce((s,it)=>s+Number(it.price||0),0);
       const total = currentTotal();
@@ -271,7 +302,14 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       overlay.querySelector('#tot-subtotal').textContent = U.money(subtotal);
       overlay.querySelector('#tot-total').textContent = U.money(total);
       overlay.querySelector('#tot-paid').textContent = U.money(paid);
-      overlay.querySelector('#tot-remaining').textContent = U.money(Math.max(0,total-paid));
+      /* زيارة متابعة قيمتها صفر: المهم «المتبقي على الخدمة بعد التحصيل»، مش صفر مضلل */
+      const noNewCharge = !(total > 0.005);
+      const bal = openBalances();
+      overlay.querySelector('#tot-subtotal-row').style.display = noNewCharge ? 'none' : '';
+      overlay.querySelector('#tot-total-row').style.display = noNewCharge ? 'none' : '';
+      overlay.querySelector('#tot-fu-note').style.display = noNewCharge ? 'block' : 'none';
+      overlay.querySelector('#tot-remaining-label').textContent = noNewCharge ? 'المتبقي على الخدمة بعد التحصيل:' : 'المتبقي:';
+      overlay.querySelector('#tot-remaining').textContent = U.money(noNewCharge ? Math.max(0, round2(bal.total - paid)) : Math.max(0, total - paid));
       const ex = overlay.querySelector('#tot-excess');
       const { over } = excessOverPrice();
       const tooMuch = over > 0.005;
@@ -371,17 +409,62 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       for (let i = lineItems.length - 1; i >= 0; i--) if (lineItems[i].fromPrev && !lineItems[i].edited) lineItems.splice(i, 1);
       if (lineItems.length !== before) { renderItems(); recalcTotals(); }
     };
+    const renderBalanceCard = () => {
+      const card = overlay.querySelector('#fu-balance-card');
+      if (!card) return;
+      const isFollow = overlay.querySelector('select[name="visitType"]').value === 'متابعة';
+      const bal = openBalances();
+      if (!bal.rows.length && !isFollow) { card.style.display = 'none'; card.innerHTML = ''; return; }
+      card.style.display = 'block';
+      if (!bal.rows.length) {
+        card.className = 'fu-balance fu-balance-done';
+        card.innerHTML = `<div class="fu-balance-title">المتبقي على الخدمة</div>
+          <div class="fu-balance-ok">مفيش متبقي على الخدمة — الحساب مكتمل ✅</div>
+          <div class="fu-balance-lines">مفيش مبلغ مطلوب من المريض على الخدمة دي. لو اتعمل علاج جديد بسعر، ضيفه من «الخدمات».</div>`;
+        return;
+      }
+      card.className = 'fu-balance';
+      card.innerHTML = `<div class="fu-balance-title">المتبقي على الخدمة</div>
+        <div class="fu-balance-amount">${fuAmountHTML(bal.total)}</div>
+        <div class="fu-balance-lines">${bal.rows.map(r => `<div>${U.esc(r.name)} — ${U.fmtDate(r.date)}: السعر ${U.money(r.total)} · اتدفع ${U.money(r.paid)} · <b>المتبقي ${U.money(r.remaining)}</b></div>`).join('')}</div>
+        <button type="button" class="btn btn-primary fu-balance-btn" id="fu-collect-btn">تحصيل المتبقي ${U.money(bal.total)}</button>
+        <button type="button" class="btn btn-sm fu-balance-alt" id="fu-newcharge-btn">دي خدمة جديدة بسعرها</button>`;
+      card.querySelector('#fu-collect-btn').addEventListener('click', () => {
+        state.paidMode = 'paid';
+        overlay.querySelectorAll('[data-paymode]').forEach(x => x.classList.toggle('on', x.dataset.paymode === 'paid'));
+        overlay.querySelector('#pay-fields').style.display = 'block';
+        overlay.querySelector('#pay-unpaid-note').style.display = 'none';
+        const el = overlay.querySelector('#paid-now');
+        el.value = String(bal.total);
+        el.dispatchEvent(new Event('input'));
+        recalcTotals();
+        const pm = overlay.querySelector('#pay-method');
+        pm.scrollIntoView({ block: 'center' });
+        pm.focus();
+        U.toast(`المبلغ اتحط جاهز: ${U.money(bal.total)} — اختار طريقة الدفع وبعدين حفظ الزيارة`);
+      });
+      card.querySelector('#fu-newcharge-btn').addEventListener('click', () => {
+        const sel = overlay.querySelector('#svc-select');
+        const opt = sel.selectedOptions[0];
+        const priceInput = overlay.querySelector('#svc-price');
+        if (!opt || !opt.value) { U.toast('اختار الخدمة اللي اتعملت الأول من قائمة الخدمات', 'error'); sel.focus(); return; }
+        if (String(priceInput.value).trim() === '' || isNaN(Number(priceInput.value))) { U.toast('اكتب سعر الخدمة الجديدة الأول', 'error'); priceInput.focus(); return; }
+        state.allowRepeatKey = String(opt.value || '') + '|' + String(opt.dataset.name || '').trim();
+        overlay.querySelector('#add-svc-btn').click();
+      });
+    };
     const typeSel = overlay.querySelector('select[name="visitType"]');
     const syncTypePrefill = () => {
       if (typeSel.value === 'متابعة') addPrevLines(); else removePrevLines();
       const hint = overlay.querySelector('#followup-hint');
       if (hint) hint.style.display = typeSel.value === 'متابعة' ? 'block' : 'none';
+      renderBalanceCard();
       recalcTotals();
     };
     computePrev(); syncTypePrefill();
     typeSel.addEventListener('change', () => { syncTypePrefill(); updateGate(); });
     const patientSel = overlay.querySelector('#visit-patient-select');
-    if (patientSel && !patientSel.disabled) patientSel.addEventListener('change', () => { computePrev(); syncTypePrefill(); updateGate(); });
+    if (patientSel && !patientSel.disabled) patientSel.addEventListener('change', () => { computePrev(); syncTypePrefill(); renderBalanceCard(); updateGate(); });
 
     /* ===== اختيارات البوابة: الدفع والمعمل ===== */
     overlay.querySelectorAll('[data-paymode]').forEach(b => b.addEventListener('click', () => {
@@ -413,7 +496,10 @@ Views.openNewVisitModal = function(patientId, opts={}) {
     });
     if (opts.focusPrice) overlay.querySelector('#svc-price').focus();
     overlay.querySelector('#pay-full-btn').addEventListener('click', () => {
-      overlay.querySelector('#paid-now').value = String(currentTotal());
+      /* في المتابعة إجمالي الزيارة صفر — «دفع الكل» يعني تحصيل المتبقي على الخدمة */
+      const t = currentTotal();
+      const bal = openBalances();
+      overlay.querySelector('#paid-now').value = String(t > 0 ? t : bal.total);
       recalcTotals();
     });
     overlay.querySelector('#paid-now').addEventListener('input', recalcTotals);
@@ -434,15 +520,21 @@ Views.openNewVisitModal = function(patientId, opts={}) {
       const priceInput = overlay.querySelector('#svc-price');
       if (!opt || !opt.value) { U.toast('اختر الخدمة أولًا', 'error'); return; }
       if (priceInput.value === '' || isNaN(Number(priceInput.value))) { U.toast('أدخل سعر هذه الحالة قبل الإضافة', 'error'); priceInput.focus(); return; }
-      /* في المتابعة: ممنوع نعيد حساب خدمة اتاخدت قبل كده على نفس المريض */
-      if (overlay.querySelector('select[name="visitType"]').value === 'متابعة') {
-        const dup = chargedBefore(opt.value, opt.dataset.name);
-        if (dup) {
-          U.toast(`«${opt.dataset.name}» اتحسبت قبل كده في زيارة ${U.fmtDate(dup.visit.date)} بسعر ${U.money(dup.line.price)} — المتابعة بتخصم من رصيدها ومش بتحسبها تاني. لو ده علاج جديد، غيّر نوع الزيارة من «متابعة» لزيارة جديدة.`, 'error');
-          return;
-        }
+      /* خدمة اتحسبت قبل كده على نفس المريض: المتابعة بتخصم من رصيدها ومش بتحسبها تاني.
+         وطالما عليها متبقي، ممنوع تتضاف بسعر جديد — التحصيل من كارت «المتبقي على الخدمة». */
+      const dup = chargedBefore(opt.value, opt.dataset.name);
+      const dupKey = String(opt.value || '') + '|' + String(opt.dataset.name || '').trim();
+      const dupOpen = !!dup && round2(Number(dup.visit.remaining || 0)) > 0.005;
+      const isFollow = overlay.querySelector('select[name="visitType"]').value === 'متابعة';
+      if (dup && (isFollow || dupOpen) && state.allowRepeatKey !== dupKey) {
+        U.toast(dupOpen
+          ? `«${opt.dataset.name}» معمولة قبل كده في زيارة ${U.fmtDate(dup.visit.date)} وعليها متبقي ${U.money(dup.visit.remaining)} — اتحصّله من كارت «المتبقي على الخدمة» فوق، ومتحسبهاش تاني. لو ده علاج جديد بسعر، دوس «دي خدمة جديدة بسعرها».`
+          : `«${opt.dataset.name}» اتحسبت قبل كده في زيارة ${U.fmtDate(dup.visit.date)} — المتابعة بتخصم من رصيدها ومش بتحسبها تاني. لو ده علاج جديد، غيّر نوع الزيارة من «متابعة» لزيارة جديدة.`, 'error');
+        renderBalanceCard();
+        return;
       }
       lineItems.push({ serviceId: Number(opt.value), serviceName: opt.dataset.name, tooth: overlay.querySelector('#svc-tooth').value, price: Number(priceInput.value) });
+      state.allowRepeatKey = '';
       sel.value = ''; overlay.querySelector('#svc-tooth').value = ''; priceInput.value = '';
       renderItems(); recalcTotals();
     });
@@ -500,6 +592,57 @@ Views.openNewVisitModal = function(patientId, opts={}) {
 };
 
 
+/* تحصيل المتبقي على الخدمة بضغطة واحدة: المبلغ جاهز (مفيش كتابة ولا طرح)،
+   طريقة الدفع والتاريخ هما الاختيارين المطلوبين، والدفعة بتتربط بالزيارة المفتوحة. */
+Views.openCollectBalanceModal = async function(patientId, visitId, onDone) {
+  const [methods, bal, patient] = await Promise.all([DB.all('paymentMethods'), caseBalance(patientId), DB.get('patients', patientId)]);
+  const amount = caseR2(bal.remaining);
+  if (!(amount > 0.005)) { U.toast('مفيش متبقي على الخدمة — الحساب مكتمل'); return; }
+  const overlay = U.openModal('تحصيل المتبقي على الخدمة', `
+    <div class="fu-balance" style="margin:0 0 12px">
+      <div class="fu-balance-title">المتبقي على الخدمة — ${U.esc((patient || {}).fullName || '')}</div>
+      <div class="fu-balance-amount">${fuAmountHTML(amount)}</div>
+      <div class="fu-balance-lines">قيمة الخدمة ${U.money(bal.charged)} · اتدفع ${U.money(bal.paid)} · <b>المتبقي ${U.money(amount)}</b></div>
+    </div>
+    <div class="form-grid">
+      <label>طريقة الدفع *
+        <select id="cb-method" class="input">
+          <option value="">اختار طريقة الدفع...</option>
+          ${methods.map(m => `<option>${U.esc(m.name)}</option>`).join('')}
+        </select>
+      </label>
+      <label>تاريخ الاستلام *
+        <input type="date" id="cb-date" class="input" value="${U.todayISO()}">
+      </label>
+    </div>
+    <div class="muted-sm">المبلغ ثابت = المتبقي على الخدمة. مفيش حاجة تتكتب.</div>`, `
+    <button class="btn btn-secondary" data-close>إلغاء</button>
+    <button class="btn btn-primary" id="cb-save">تأكيد تحصيل ${U.money(amount)}</button>`);
+  const cbGate = () => U.gate(overlay, '#cb-save', () => {
+    const miss = [];
+    if (!overlay.querySelector('#cb-method').value) miss.push('طريقة الدفع');
+    if (!overlay.querySelector('#cb-date').value) miss.push('تاريخ الاستلام');
+    return miss;
+  });
+  overlay.querySelector('#cb-method').addEventListener('change', cbGate);
+  overlay.querySelector('#cb-date').addEventListener('input', cbGate);
+  cbGate();
+  overlay.querySelector('#cb-save').addEventListener('click', async () => {
+    const method = overlay.querySelector('#cb-method').value;
+    const date = overlay.querySelector('#cb-date').value;
+    if (!method || !date) return;
+    /* المبلغ بيتحسب تاني وقت الحفظ من سجل الدفعات — مش من رقم الشاشة */
+    const now = await caseBalance(patientId);
+    const pay = caseR2(now.remaining);
+    if (!(pay > 0.005)) { U.toast('الحساب اتظبط خلاص — مفيش متبقي على الخدمة'); overlay.remove(); if (onDone) onDone(); return; }
+    await DB.add('payments', { patientId: Number(patientId), visitId: Number(visitId), date, amount: pay, method, notes: 'تحصيل متبقي الخدمة', createdAt: new Date().toISOString(), ...entryStamp() });
+    await applyPaymentsToCase(Number(patientId));
+    U.toast(`تم تحصيل ${U.money(pay)} — الحساب بقى مكتمل`);
+    overlay.remove();
+    if (onDone) onDone();
+  });
+};
+
 async function renderVisitDetail(main, visitId) {
   const visit = await DB.get('visits', visitId);
   if (!visit) { main.innerHTML = `<div class="error-box">الزيارة غير موجودة</div>`; return; }
@@ -525,19 +668,35 @@ async function renderVisitDetail(main, visitId) {
         <button class="btn" id="btn-print-visit">طباعة</button>
       </div>
     </div>
+    ${bal.remaining > 0.005 ? `<div class="card fu-collect-card">
+      <div>
+        <div class="fu-balance-title">المتبقي على الخدمة</div>
+        <div class="fu-balance-amount">${fuAmountHTML(bal.remaining)}</div>
+        <div class="fu-balance-lines">قيمة الخدمة ${U.money(bal.charged)} · اتدفع ${U.money(bal.paid)} · <b>المتبقي ${U.money(bal.remaining)}</b></div>
+      </div>
+      <button class="btn btn-primary btn-lg" id="btn-collect-balance">تحصيل المتبقي ${U.money(bal.remaining)}</button>
+    </div>` : `<div class="card fu-collect-card fu-balance-done">
+      <div>
+        <div class="fu-balance-title">المتبقي على الخدمة</div>
+        <div class="fu-balance-ok">مفيش متبقي على الخدمة — الحساب مكتمل ✅</div>
+      </div>
+    </div>`}
     <div class="two-col">
       <div class="card">
         <h3>الخدمات</h3>
         <table class="table table-compact">
           <thead><tr><th>الخدمة</th><th>السن</th><th>السعر</th></tr></thead>
-          <tbody>${items.map(it => `<tr><td>${U.esc(it.serviceName)}</td><td>${U.esc(it.tooth||'-')}</td><td>${U.money(it.price)}</td></tr>`).join('')}</tbody>
+          <tbody>${items.map(it => `<tr><td>${U.esc(it.serviceName)}</td><td>${U.esc(it.tooth||'-')}</td><td>${it.refOnly ? '<span class="muted-sm">مرجع — مش محتسبة</span>' : U.money(it.price)}</td></tr>`).join('')}</tbody>
         </table>
         <div class="visit-totals" style="margin-top:10px">
+          ${noChargeHere ? `
+          <div>الخدمة: <b>${U.esc(items.filter(it => it.refOnly).map(it => it.serviceName).join('، ') || 'مرجع من زيارة سابقة')}</b> <span class="muted-sm">(مرجع — مش محتسبة على الزيارة دي)</span></div>
+          <div>اللي اتحصّل في الزيارة دي: <b>${U.money(paidHere)}</b></div>` : `
           <div>الإجمالي الفرعي: <b>${U.money(visit.subtotal)}</b></div>
           <div>الخصم: <b>${visit.discountType==='percentage'? visit.discountValue+'%' : U.money(visit.discountValue)}</b></div>
           <div>الإجمالي: <b>${U.money(visit.total)}</b></div>
           <div>المدفوع على الخدمة: <b>${U.money(visit.paid)}</b></div>
-          <div>المتبقي على الخدمة: <b class="${visit.remaining>0?'text-bad':''}">${U.money(visit.remaining)}</b></div>
+          <div>المتبقي على الخدمة: <b class="${visit.remaining>0?'text-bad':''}">${U.money(visit.remaining)}</b></div>`}
           <div class="muted-sm" style="border-top:1px dashed var(--border);padding-top:6px;margin-top:4px">الحالة كلها: قيمة <b>${U.money(bal.charged)}</b> — مدفوع <b>${U.money(bal.paid)}</b> — المتبقي <b class="${bal.remaining>0?'text-bad':''}">${U.money(bal.remaining)}</b></div>
           ${fromOtherVisits > 0 ? `<div class="muted-sm">+ دفعات من زيارات تانية (${U.money(fromOtherVisits)}) اتحسبت على الخدمة دي</div>` : ''}
           ${toCase > 0 ? (noChargeHere
@@ -561,6 +720,8 @@ async function renderVisitDetail(main, visitId) {
       </div>
     </div>`;
   main.querySelector('#btn-add-payment').addEventListener('click', () => Views.openAddPaymentModal(patient.id, visitId, () => route()));
+  const collectBtn = main.querySelector('#btn-collect-balance');
+  if (collectBtn) collectBtn.addEventListener('click', () => Views.openCollectBalanceModal(visit.patientId, visit.id, () => route()));
   bindPaymentEdit(main);
   main.querySelector('#btn-edit-visit').addEventListener('click', () => Views.openEditVisitModal(visit.id, () => route()));
   const undoWO = main.querySelector('#btn-undo-writeoff');
