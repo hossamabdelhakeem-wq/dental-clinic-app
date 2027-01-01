@@ -250,6 +250,9 @@ async function renderPatientProfile(main, patientId) {
   const visits = (await DB.byIndex('visits', 'patientId', patientId)).filter(v => !v.isDeleted).sort((a,b)=>b.date.localeCompare(a.date));
   const payments = await DB.byIndex('payments', 'patientId', patientId);
   const visitById = new Map(visits.map(v => [Number(v.id), v]));
+  /* اللي اتحصّل في كل زيارة على حدة: زيارة المتابعة قيمتها صفر، فالمهم اللي اتحصّل فيها */
+  const collectedByVisit = {};
+  payments.forEach(p => { if (p.visitId != null) collectedByVisit[Number(p.visitId)] = (collectedByVisit[Number(p.visitId)] || 0) + Number(p.amount || 0); });
   const totalServices = visits.reduce((s,v)=>s+Number(v.total||0),0);
   const totalPaid = payments.reduce((s,p)=>s+Number(p.amount||0),0);
   const totalDiscount = visits.reduce((s,v)=>s+Math.max(0,Number(v.subtotal||0)-Number(v.total||0)),0);
@@ -304,8 +307,9 @@ async function renderPatientProfile(main, patientId) {
                 <td>${U.fmtDate(v.date)}<div class="muted-sm">سجّلها: ${U.esc(enteredByLabel(v))}</div></td>
                 <td>${U.esc(v.visitType||'')}<div class="muted-sm ${(v.doctorName||'').trim() ? '' : 'text-bad'}">${U.esc((v.doctorName||'').trim() || 'بدون دكتور')}</div></td>
                 <td>${U.esc(v._servicesLabel||'')}</td>
-                <td>${U.money(v.total)}</td><td>${U.money(v.paid)}</td>
-                <td class="${v.remaining>0?'text-bad':''}">${U.money(v.remaining)}</td>
+                <td style="white-space:nowrap">${U.money(v.total)}</td>
+                <td style="white-space:nowrap">${Number(v.total) > 0 ? U.money(v.paid) : U.money(collectedByVisit[Number(v.id)] || 0)}${Number(v.total) > 0 ? '' : '<div class="muted-sm">اتحصّل في الزيارة</div>'}</td>
+                <td style="white-space:nowrap" class="${(Number(v.total) > 0 ? v.remaining : remaining) > 0 ? 'text-bad' : ''}">${U.money(Number(v.total) > 0 ? v.remaining : remaining)}${Number(v.total) > 0 ? '' : '<div class="muted-sm">على الحالة</div>'}</td>
               </tr>`).join('') || `<tr><td colspan="6" class="empty-cell">لا توجد زيارات مسجلة</td></tr>`}
             </tbody>
           </table>
